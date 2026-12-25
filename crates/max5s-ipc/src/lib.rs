@@ -92,6 +92,19 @@ impl Default for AudioAutomationConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorVcpProfile {
+    pub brightness: u32,
+    pub contrast: u32,
+    pub display_mode: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchModeEvent {
+    pub in_match: bool,
+    pub exe_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetSnapshot,
@@ -99,6 +112,7 @@ pub enum IpcRequest {
     SetOverdriveProfile(OverdriveProfile),
     SetAcousticDriveDb(f32),
     SetAutomationConfig(AudioAutomationConfig),
+    NotifyMatchMode(MatchModeEvent),
     RestoreDefaults,
 }
 
@@ -126,6 +140,8 @@ pub struct StateJournal {
     pub mmcss_pro_audio_modified: bool,
     #[serde(default)]
     pub high_res_timer_active: bool,
+    #[serde(default)]
+    pub monitor_vcp_backup: Option<MonitorVcpProfile>,
 }
 
 impl StateJournal {
@@ -219,6 +235,7 @@ mod tests {
             ax210_power_tweaked: false,
             mmcss_pro_audio_modified: true,
             high_res_timer_active: false,
+            monitor_vcp_backup: None,
         };
         journal.save_atomic(&path).expect("atomic save");
         let loaded = StateJournal::load(&path).expect("load");

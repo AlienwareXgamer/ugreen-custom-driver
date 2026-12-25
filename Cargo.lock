@@ -1181,6 +1181,7 @@ dependencies = [
  "max5s-ipc",
  "max5s-proto",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
