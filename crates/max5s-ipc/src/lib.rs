@@ -30,10 +30,55 @@ pub enum HeadphoneCommand {
     SetOnboardEq([i8; 8]),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverdriveProfile {
+    #[default]
+    OffStock,
+    HiRes990k,
+    LowLatencyGaming,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverdriveTelemetry {
+    pub profile: OverdriveProfile,
+    pub acoustic_drive_db: f32,
+    pub clipper_hits: u64,
+    pub peak_l_dbfs: f32,
+    pub peak_r_dbfs: f32,
+    pub usb_buffer_ms: Option<f32>,
+    pub wifi_24ghz_risk: bool,
+    pub headroom_6db_unlocked: bool,
+}
+
+impl Default for OverdriveTelemetry {
+    fn default() -> Self {
+        Self {
+            profile: OverdriveProfile::OffStock,
+            acoustic_drive_db: 0.0,
+            clipper_hits: 0,
+            peak_l_dbfs: -96.0,
+            peak_r_dbfs: -96.0,
+            usb_buffer_ms: None,
+            wifi_24ghz_risk: false,
+            headroom_6db_unlocked: false,
+        }
+    }
+}
+
+pub fn clamp_acoustic_drive_db(db: f32) -> f32 {
+    if !db.is_finite() {
+        0.0
+    } else {
+        db.clamp(0.0, 6.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetSnapshot,
     SendCommand(HeadphoneCommand),
+    SetOverdriveProfile(OverdriveProfile),
+    SetAcousticDriveDb(f32),
     RestoreDefaults,
 }
 
@@ -57,6 +102,10 @@ pub struct StateJournal {
     pub hfp_disabled: bool,
     pub avrcp_abs_vol_disabled: bool,
     pub ax210_power_tweaked: bool,
+    #[serde(default)]
+    pub mmcss_pro_audio_modified: bool,
+    #[serde(default)]
+    pub high_res_timer_active: bool,
 }
 
 impl StateJournal {
@@ -148,11 +197,26 @@ mod tests {
             hfp_disabled: true,
             avrcp_abs_vol_disabled: true,
             ax210_power_tweaked: false,
+            mmcss_pro_audio_modified: true,
+            high_res_timer_active: false,
         };
         journal.save_atomic(&path).expect("atomic save");
         let loaded = StateJournal::load(&path).expect("load");
         assert_eq!(journal, loaded);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn overdrive_clamp_and_profile_roundtrip() {
+        assert_eq!(clamp_acoustic_drive_db(-5.0), 0.0);
+        assert_eq!(clamp_acoustic_drive_db(12.0), 6.0);
+        assert_eq!(clamp_acoustic_drive_db(f32::NAN), 0.0);
+        assert_eq!(clamp_acoustic_drive_db(3.5), 3.5);
+
+        let req = IpcRequest::SetOverdriveProfile(OverdriveProfile::HiRes990k);
+        let json = serde_json::to_string(&req).expect("serialize");
+        let parsed: IpcRequest = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(req, parsed);
     }
 }
