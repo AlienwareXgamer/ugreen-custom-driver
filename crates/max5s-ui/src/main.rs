@@ -1,3 +1,4 @@
+mod ddc_monitor;
 mod ipc_client;
 
 use eframe::egui;
@@ -333,6 +334,13 @@ impl Max5sApp {
 }
 
 fn main() -> eframe::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("ddc-probe") {
+        if let Err(e) = ddc_monitor::run_ddc_probe() {
+            eprintln!("ddc-probe error: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([960.0, 600.0])

@@ -1,0 +1,9 @@
+PackageIdentifier: UgreenCustomDriver.Max5sStudio
+PackageVersion: 3.5.0
+PackageLocale: en-US
+Publisher: Ugreen custom Driver
+PackageName: Ugreen custom Driver
+License: MIT
+ShortDescription: Windows 11 LDAC controller, EFX sAPO EQ, and AOC 24G50Z automation for UGREEN Studio Max5s
+ManifestType: singleton
+ManifestVersion: 1.6.0

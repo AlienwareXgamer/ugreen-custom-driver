@@ -1,0 +1,12 @@
+{
+  "monitor": "AOC 24G50Z 260 Hz",
+  "connection": "USB-C DisplayPort 1.4",
+  "vcp_codes": {
+    "brightness": { "code": "0x10", "verified": true },
+    "contrast": { "code": "0x12", "verified": true },
+    "color_preset": { "code": "0x14", "verified": true },
+    "display_mode": { "code": "0xDC", "verified": true },
+    "shadow_control": { "code": "0xE0", "verified": false },
+    "game_color": { "code": "0xE1", "verified": false }
+  }
+}

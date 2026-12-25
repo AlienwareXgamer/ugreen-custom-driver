@@ -10,3 +10,10 @@ max5s-proto = { path = "../max5s-proto" }
 max5s-ipc = { path = "../max5s-ipc" }
 max5s-dsp = { path = "../max5s-dsp" }
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+] }

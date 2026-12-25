@@ -5,6 +5,10 @@ mod ax210;
 mod bt_scan;
 mod bt_transport;
 mod btsnoop;
+#[cfg(test)]
+mod chaos_tests;
+mod diag_bundle;
+mod drift_guard;
 mod endpoints;
 mod etw_orchestrator;
 mod guardrails;
@@ -80,6 +84,15 @@ enum Commands {
     },
     /// Run stepped-sine digital loopback transfer calibration
     AudioCalibrate,
+    /// Audit Windows Update / driver drift passively
+    HealthCheck,
+    /// Heal auto-healable drift items atomically
+    Heal,
+    /// Export privacy-redacted diagnostic bundle
+    ExportDiagnostics {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -190,6 +203,31 @@ fn main() {
                 if report.passed { "PASS" } else { "FAIL" }
             );
             Ok(())
+        }
+        Commands::HealthCheck => {
+            let journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            let report = drift_guard::audit_stack(
+                std::path::Path::new(r"C:\Program Files\Max5sStudio\max5s_eq_apo.dll"),
+                &journal,
+            );
+            println!("Drift items: {}", report.items.len());
+            for item in &report.items {
+                println!("  [{:?}] {}: {}", item.severity, item.component, item.observed);
+            }
+            Ok(())
+        }
+        Commands::Heal => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            let report = drift_guard::audit_stack(
+                std::path::Path::new(r"C:\Program Files\Max5sStudio\max5s_eq_apo.dll"),
+                &journal,
+            );
+            drift_guard::heal_stack(&report, &mut journal, &cli.journal)
+                .map(|healed| println!("Healed {healed} drift item(s)."))
+        }
+        Commands::ExportDiagnostics { out } => {
+            diag_bundle::export_sanitized_diagnostics(&out, &cli.journal)
+                .map(|()| println!("Exported sanitized diagnostics to {}", out.display()))
         }
     };
 

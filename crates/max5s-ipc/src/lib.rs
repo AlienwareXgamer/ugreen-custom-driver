@@ -1,3 +1,6 @@
+pub mod profile_io;
+pub mod updater;
+
 use max5s_proto::state::{AncMode, HeadphoneState, VoicePromptMode};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
@@ -92,6 +95,19 @@ impl Default for AudioAutomationConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorVcpProfile {
+    pub brightness: u32,
+    pub contrast: u32,
+    pub display_mode: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchModeEvent {
+    pub in_match: bool,
+    pub exe_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetSnapshot,
@@ -99,6 +115,7 @@ pub enum IpcRequest {
     SetOverdriveProfile(OverdriveProfile),
     SetAcousticDriveDb(f32),
     SetAutomationConfig(AudioAutomationConfig),
+    NotifyMatchMode(MatchModeEvent),
     RestoreDefaults,
 }
 
@@ -126,6 +143,8 @@ pub struct StateJournal {
     pub mmcss_pro_audio_modified: bool,
     #[serde(default)]
     pub high_res_timer_active: bool,
+    #[serde(default)]
+    pub monitor_vcp_backup: Option<MonitorVcpProfile>,
 }
 
 impl StateJournal {
@@ -219,6 +238,7 @@ mod tests {
             ax210_power_tweaked: false,
             mmcss_pro_audio_modified: true,
             high_res_timer_active: false,
+            monitor_vcp_backup: None,
         };
         journal.save_atomic(&path).expect("atomic save");
         let loaded = StateJournal::load(&path).expect("load");
@@ -238,5 +258,14 @@ mod tests {
         let json = serde_json::to_string(&req).expect("serialize");
         let parsed: IpcRequest = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(req, parsed);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_ipc_json_and_clamp(s in ".*", db in proptest::prelude::any::<f32>()) {
+            let _ = serde_json::from_str::<IpcRequest>(&s);
+            let clamped = clamp_acoustic_drive_db(db);
+            proptest::prop_assert!(clamped.is_finite() && (0.0..=6.0).contains(&clamped));
+        }
     }
 }

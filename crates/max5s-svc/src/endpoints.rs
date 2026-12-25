@@ -1,5 +1,10 @@
 use max5s_proto::state::TransportLink;
 
+#[allow(dead_code)]
+pub trait AudioEndpointProvider {
+    fn current_link(&self) -> TransportLink;
+}
+
 #[cfg(windows)]
 pub fn detect_hp208_transport() -> Result<TransportLink, String> {
     use windows::Win32::Media::Audio::{
