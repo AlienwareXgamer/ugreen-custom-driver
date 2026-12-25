@@ -1,3 +1,5 @@
+pub mod updater;
+
 use max5s_proto::state::{AncMode, HeadphoneState, VoicePromptMode};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
