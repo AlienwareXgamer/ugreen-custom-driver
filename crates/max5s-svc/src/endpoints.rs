@@ -1,0 +1,44 @@
+use max5s_proto::state::TransportLink;
+
+#[cfg(windows)]
+pub fn detect_hp208_transport() -> Result<TransportLink, String> {
+    use windows::Win32::Media::Audio::{
+        DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+
+    // SAFETY: COM initialization/uninitialization is balanced on this thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let collection = enumerator
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .map_err(|e| e.to_string())?;
+        let count = collection.GetCount().unwrap_or(0);
+        let mut link = TransportLink::Disconnected;
+        for i in 0..count {
+            if let Ok(dev) = collection.Item(i)
+                && let Ok(id_pwstr) = dev.GetId()
+            {
+                let id = id_pwstr.to_string().unwrap_or_default();
+                if id.contains("USB") && id.to_ascii_uppercase().contains("HP208") {
+                    link = TransportLink::UsbC;
+                    break;
+                }
+                if id.contains("BTHENUM") {
+                    link = TransportLink::Bluetooth;
+                }
+            }
+        }
+        CoUninitialize();
+        Ok(link)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn detect_hp208_transport() -> Result<TransportLink, String> {
+    Ok(TransportLink::Disconnected)
+}

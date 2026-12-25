@@ -141,6 +141,7 @@ name = "max5s-svc"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "max5s-ipc",
  "max5s-proto",
  "serde",
  "serde_json",
