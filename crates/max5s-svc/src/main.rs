@@ -1,3 +1,4 @@
+mod apo_bind;
 mod auto_ldac;
 mod ax210;
 mod bt_scan;
@@ -61,6 +62,8 @@ enum Commands {
     SetEqFlat,
     /// Atomically restore all OS/registry/HFP changes from state_journal.json
     Restore,
+    /// Show EFX sAPO binding & audiodg.exe watchdog status
+    ApoStatus,
 }
 
 fn main() {
@@ -105,6 +108,13 @@ fn main() {
         }),
         Commands::SetEqFlat => run_bt_cmd(&cli.opcodes, |session| session.set_onboard_eq([0; 8])),
         Commands::Restore => ax210::restore_all(&cli.journal),
+        Commands::ApoStatus => {
+            let journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            println!("=== EFX sAPO & audiodg.exe Watchdog Status ===");
+            println!("Backed up FxProperties endpoints: {}", journal.endpoint_fx_backups.len());
+            println!("Watchdog policy: {} faults / {}s -> auto-restore", apo_bind::MAX_FAULTS_IN_WINDOW, apo_bind::FAULT_WINDOW.as_secs());
+            Ok(())
+        }
     };
 
     if let Err(e) = res {

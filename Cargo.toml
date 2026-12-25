@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/max5s-proto",
     "crates/max5s-ipc",
+    "crates/max5s-dsp",
+    "crates/max5s-apo",
     "crates/max5s-svc",
 ]
 
