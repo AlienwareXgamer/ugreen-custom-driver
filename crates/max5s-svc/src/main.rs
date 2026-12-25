@@ -5,9 +5,12 @@ mod bt_scan;
 mod bt_transport;
 mod btsnoop;
 mod endpoints;
+mod etw_orchestrator;
 mod overdrive;
 mod pipe_server;
 mod service;
+mod smart_anc;
+mod voice_shield;
 
 use clap::{Parser, Subcommand};
 use max5s_ipc::StateJournal;
@@ -67,6 +70,12 @@ enum Commands {
     ApoStatus,
     /// Set Audio Overdrive profile (off | hires990 | gaming)
     Overdrive { profile: String },
+    /// Simulate Valorant ETW Match Mode Enter/Exit orchestration
+    SimulateMatch {
+        action: String,
+        #[arg(long, default_value = "VALORANT-Win64-Shipping.exe")]
+        exe: String,
+    },
 }
 
 fn main() {
@@ -132,6 +141,32 @@ fn main() {
                 println!("Overdrive Profile: {:?} | +6dB Headroom: {} | USB-C Buffer ms: {:?}", t.profile, t.headroom_6db_unlocked, t.usb_buffer_ms);
                 Ok(())
             })
+        }
+        Commands::SimulateMatch { action, exe } => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            let mut engine = overdrive::OverdriveEngine::new();
+            let link = endpoints::detect_hp208_transport()
+                .unwrap_or(max5s_proto::state::TransportLink::Bluetooth);
+            match action.to_ascii_lowercase().as_str() {
+                "enter" => {
+                    etw_orchestrator::MatchModeOrchestrator::on_game_start(
+                        &exe,
+                        link,
+                        &mut engine,
+                        &mut journal,
+                        &cli.journal,
+                    ).map(|tr| println!("Match Enter ({link:?}): {tr:?}"))
+                }
+                "exit" => {
+                    etw_orchestrator::MatchModeOrchestrator::on_game_exit(
+                        &exe,
+                        &mut engine,
+                        &mut journal,
+                        &cli.journal,
+                    ).map(|tr| println!("Match Exit: {tr:?}"))
+                }
+                other => Err(format!("expected 'enter' or 'exit', got '{other}'")),
+            }
         }
     };
 
