@@ -6,6 +6,7 @@ members = [
     "crates/max5s-dsp",
     "crates/max5s-apo",
     "crates/max5s-svc",
+    "crates/max5s-ui",
 ]
 
 [workspace.package]
