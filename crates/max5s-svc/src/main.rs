@@ -1,0 +1,154 @@
+mod apo_bind;
+mod auto_ldac;
+mod ax210;
+mod bt_scan;
+mod bt_transport;
+mod btsnoop;
+mod endpoints;
+mod pipe_server;
+mod service;
+
+use clap::{Parser, Subcommand};
+use max5s_ipc::StateJournal;
+use max5s_proto::opcodes::OpcodeRegistry;
+use max5s_proto::state::AncMode;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "max5s-svc",
+    about = "Ugreen custom Driver (HP208) service & hardware control CLI"
+)]
+struct Cli {
+    #[arg(long, default_value = "state_journal.json")]
+    journal: PathBuf,
+
+    #[arg(long, default_value = "config/hp208_opcodes.json")]
+    opcodes: PathBuf,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Read-only scan of paired Bluetooth Classic (RFCOMM), BLE (GATT), and Core Audio endpoints
+    BtScan,
+    /// Decode an Android btsnoop_hci.log capture for UGREEN UG1 and JieLi RCSP frames
+    DecodeBtsnoop {
+        path: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Run the Windows Service (or --console for foreground testing)
+    RunService {
+        #[arg(long)]
+        console: bool,
+    },
+    /// Check Intel AX210 Wi-Fi band, USB power, and AVRCP Absolute Volume hygiene
+    Ax210Check,
+    /// Toggle reversible HFP Stereo-Lock (disable/enable Hands-Free Profile)
+    HfpLock {
+        #[arg(long)]
+        enable: bool,
+    },
+    /// Set ANC mode on HP208 (off | transparency | adaptive | 1..5)
+    SetAnc { mode: String },
+    /// Enable or disable LDAC in HP208 firmware (on | off)
+    SetLdac { state: String },
+    /// Enable or disable 0.08s Game Mode (on | off)
+    SetGameMode { state: String },
+    /// Flatten 8-band onboard EQ to 0 dB
+    SetEqFlat,
+    /// Atomically restore all OS/registry/HFP changes from state_journal.json
+    Restore,
+    /// Show EFX sAPO binding & audiodg.exe watchdog status
+    ApoStatus,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let res = match cli.command {
+        Commands::BtScan => bt_scan::run_bt_scan(),
+        Commands::DecodeBtsnoop { path, out } => btsnoop::run_decode_btsnoop(&path, out.as_deref()),
+        Commands::RunService { console } => service::run_service_main(console, &cli.journal),
+        Commands::Ax210Check => {
+            let report = ax210::check_ax210_hygiene();
+            let link = endpoints::detect_hp208_transport().unwrap_or(max5s_proto::state::TransportLink::Disconnected);
+            println!("=== Intel AX210 & HP208 Hygiene ===");
+            println!("Active HP208 Link: {link:?}");
+            println!("AVRCP DisableAbsoluteVolume: {}", report.avrcp_abs_vol_disabled);
+            println!("Wi-Fi Band: {}", report.wifi_band_note);
+            println!("USB Power: {}", report.usb_power_note);
+            Ok(())
+        }
+        Commands::HfpLock { enable } => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            ax210::set_hfp_stereo_lock(enable, &mut journal, &cli.journal)
+        }
+        Commands::SetAnc { mode } => run_bt_cmd(&cli.opcodes, |session| {
+            let parsed = match mode.to_ascii_lowercase().as_str() {
+                "off" => AncMode::Off,
+                "transparency" => AncMode::Transparency,
+                "adaptive" => AncMode::Adaptive,
+                other => {
+                    let lvl: u8 = other
+                        .parse()
+                        .map_err(|_| format!("invalid ANC mode '{other}'"))?;
+                    AncMode::Manual(lvl)
+                }
+            };
+            session.set_anc(parsed)
+        }),
+        Commands::SetLdac { state } => run_bt_cmd(&cli.opcodes, |session| {
+            session.set_ldac(parse_on_off(&state)?)
+        }),
+        Commands::SetGameMode { state } => run_bt_cmd(&cli.opcodes, |session| {
+            session.set_game_mode(parse_on_off(&state)?)
+        }),
+        Commands::SetEqFlat => run_bt_cmd(&cli.opcodes, |session| session.set_onboard_eq([0; 8])),
+        Commands::Restore => ax210::restore_all(&cli.journal),
+        Commands::ApoStatus => {
+            let journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            println!("=== EFX sAPO & audiodg.exe Watchdog Status ===");
+            println!("Backed up FxProperties endpoints: {}", journal.endpoint_fx_backups.len());
+            println!("Watchdog policy: {} faults / {}s -> auto-restore", apo_bind::MAX_FAULTS_IN_WINDOW, apo_bind::FAULT_WINDOW.as_secs());
+            Ok(())
+        }
+    };
+
+    if let Err(e) = res {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn parse_on_off(s: &str) -> Result<bool, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        _ => Err(format!("expected 'on' or 'off', got '{s}'")),
+    }
+}
+
+#[cfg(windows)]
+fn run_bt_cmd<F>(opcodes_path: &std::path::Path, f: F) -> Result<(), String>
+where
+    F: FnOnce(&mut bt_transport::BtSession<bt_transport::RfcommTransport>) -> Result<(), String>,
+{
+    let json = std::fs::read_to_string(opcodes_path)
+        .map_err(|e| format!("failed to read {}: {e}", opcodes_path.display()))?;
+    let reg = OpcodeRegistry::from_json_str(&json).map_err(|e| e.to_string())?;
+    let mut transport = bt_transport::RfcommTransport::new("HP208");
+    transport.connect()?;
+    let mut session = bt_transport::BtSession::new(transport, reg, "ug1");
+    f(&mut session)
+}
+
+#[cfg(not(windows))]
+fn run_bt_cmd<F>(_opcodes_path: &std::path::Path, _f: F) -> Result<(), String>
+where
+    F: FnOnce(&mut bt_transport::BtSession<DummyTransport>) -> Result<(), String>,
+{
+    Err("Bluetooth control is only supported on Windows 11".to_string())
+}

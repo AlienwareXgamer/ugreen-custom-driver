@@ -1,0 +1,18 @@
+[package]
+name = "max5s-apo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "max5s_eq_apo"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+max5s-dsp = { path = "../max5s-dsp" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+] }

@@ -1,0 +1,70 @@
+use max5s_dsp::peq::PeqEngine;
+use max5s_dsp::shmem::TelemetryBlock;
+use std::sync::atomic::Ordering;
+
+/// CLSID for Ugreen custom Driver User-Mode EFX sAPO (`{A8F5E102-7D3B-4B9E-9F11-885544332211}`).
+pub const MAX5S_EFX_APO_CLSID_STR: &str = "{A8F5E102-7D3B-4B9E-9F11-885544332211}";
+
+pub struct Max5sEfxApo {
+    pub peq: PeqEngine,
+    pub telemetry: TelemetryBlock,
+}
+
+impl Default for Max5sEfxApo {
+    fn default() -> Self {
+        Self::new(48000.0)
+    }
+}
+
+impl Max5sEfxApo {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            peq: PeqEngine::new(sample_rate),
+            telemetry: TelemetryBlock::default(),
+        }
+    }
+
+    pub fn process_buffer(&mut self, left: &mut [f32], right: &mut [f32]) -> u64 {
+        let (pl, pr) = self.peq.process_stereo_f32(left, right);
+        self.telemetry.record_frame(pl, pr);
+        self.telemetry.heartbeat.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn DllCanUnloadNow() -> windows::core::HRESULT {
+    windows::Win32::Foundation::S_OK
+}
+
+/// # Safety
+/// `ppv` must be null or a valid writable pointer to a COM interface pointer.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DllGetClassObject(
+    _rclsid: *const windows::core::GUID,
+    _riid: *const windows::core::GUID,
+    ppv: *mut *mut std::ffi::c_void,
+) -> windows::core::HRESULT {
+    if !ppv.is_null() {
+        // SAFETY: Caller provided a valid pointer; zeroing before returning CLASS_E_CLASSNOTAVAILABLE.
+        unsafe { *ppv = std::ptr::null_mut() };
+    }
+    windows::Win32::Foundation::CLASS_E_CLASSNOTAVAILABLE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apo_process_increments_heartbeat() {
+        let mut apo = Max5sEfxApo::new(48000.0);
+        let mut l = [0.25_f32; 64];
+        let mut r = [-0.25_f32; 64];
+        let hb1 = apo.process_buffer(&mut l, &mut r);
+        let hb2 = apo.process_buffer(&mut l, &mut r);
+        assert_eq!(hb1, 1);
+        assert_eq!(hb2, 2);
+    }
+}

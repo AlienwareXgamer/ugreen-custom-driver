@@ -1,0 +1,12 @@
+[package]
+name = "max5s-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+max5s-proto = { path = "../max5s-proto" }
+max5s-ipc = { path = "../max5s-ipc" }
+max5s-dsp = { path = "../max5s-dsp" }
+serde_json.workspace = true

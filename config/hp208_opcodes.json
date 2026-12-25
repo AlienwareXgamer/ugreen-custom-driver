@@ -1,0 +1,30 @@
+{
+  "device": "UGREEN Studio Max5s (HP208)",
+  "chipset": "JieLi JL7083F",
+  "note": "All write opcodes default to verified=false until confirmed via max5s-svc decode-btsnoop on your HP208 capture.",
+  "ug1": {
+    "description": "UGREEN UG1 framing over Classic Bluetooth SPP (RFCOMM)",
+    "opcodes": {
+      "query_status": { "cmd": "0x01", "verified": false, "read_only": true, "notes": "Query battery, ANC, EQ, LDAC, Multipoint" },
+      "set_anc_mode": { "cmd": "0x02", "verified": false, "read_only": false, "notes": "Off / Transparency / Adaptive / Manual 1-5" },
+      "set_ldac_enabled": { "cmd": "0x03", "verified": false, "read_only": false, "notes": "Enable/disable LDAC firmware flag" },
+      "set_multipoint": { "cmd": "0x04", "verified": false, "read_only": false, "notes": "Enable/disable Dual-Device Multipoint" },
+      "set_game_mode": { "cmd": "0x05", "verified": false, "read_only": false, "notes": "0.08s low-latency game mode" },
+      "set_spatial_audio": { "cmd": "0x06", "verified": false, "read_only": false, "notes": "Spatial audio toggle" },
+      "set_onboard_eq": { "cmd": "0x07", "verified": false, "read_only": false, "notes": "8-band EQ (65, 250, 500, 1k, 2k, 4k, 8k, 16k Hz)" },
+      "set_voice_prompt": { "cmd": "0x08", "verified": false, "read_only": false, "notes": "English / Chinese / Beep" },
+      "set_button_remap": { "cmd": "0x09", "verified": false, "read_only": false, "notes": "Button remap configuration" }
+    }
+  },
+  "rcsp": {
+    "description": "JieLi RCSP framing (FE DC BA | flags | opcode | len_BE16 | payload | EF) over BLE GATT / SPP",
+    "opcodes": {
+      "query_device_info": { "cmd": "0x03", "verified": false, "read_only": true, "notes": "JieLi RCSP GetDeviceInfo" },
+      "set_anc_mode": { "cmd": "0xC0", "verified": false, "read_only": false, "notes": "Pending btsnoop verification" },
+      "set_ldac_enabled": { "cmd": "0xC1", "verified": false, "read_only": false, "notes": "Pending btsnoop verification" },
+      "set_multipoint": { "cmd": "0xC2", "verified": false, "read_only": false, "notes": "Pending btsnoop verification" },
+      "set_game_mode": { "cmd": "0xC3", "verified": false, "read_only": false, "notes": "Pending btsnoop verification" },
+      "set_onboard_eq": { "cmd": "0xC4", "verified": false, "read_only": false, "notes": "Pending btsnoop verification" }
+    }
+  }
+}
