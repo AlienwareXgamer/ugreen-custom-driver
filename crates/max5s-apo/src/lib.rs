@@ -25,8 +25,9 @@ impl Max5sEfxApo {
     }
 
     pub fn process_buffer(&mut self, left: &mut [f32], right: &mut [f32]) -> u64 {
-        let (pl, pr) = self.peq.process_stereo_f32(left, right);
-        self.telemetry.record_frame(pl, pr);
+        let m = self.peq.process_stereo_f32_with_metrics(left, right);
+        self.telemetry
+            .record_frame_with_clips(m.peak_l, m.peak_r, m.clipper_hits);
         self.telemetry.heartbeat.load(Ordering::Acquire)
     }
 }
@@ -66,5 +67,11 @@ mod tests {
         let hb2 = apo.process_buffer(&mut l, &mut r);
         assert_eq!(hb1, 1);
         assert_eq!(hb2, 2);
+
+        apo.peq.set_acoustic_drive_db(6.0);
+        let mut hot_l = [0.7_f32; 8];
+        let mut hot_r = [0.7_f32; 8];
+        apo.process_buffer(&mut hot_l, &mut hot_r);
+        assert!(apo.telemetry.clipper_hits.load(Ordering::Acquire) > 0);
     }
 }
