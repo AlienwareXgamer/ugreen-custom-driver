@@ -5,6 +5,8 @@ mod ax210;
 mod bt_scan;
 mod bt_transport;
 mod btsnoop;
+#[cfg(test)]
+mod chaos_tests;
 mod endpoints;
 mod etw_orchestrator;
 mod guardrails;

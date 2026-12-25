@@ -256,4 +256,13 @@ mod tests {
         let parsed: IpcRequest = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(req, parsed);
     }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_ipc_json_and_clamp(s in ".*", db in proptest::prelude::any::<f32>()) {
+            let _ = serde_json::from_str::<IpcRequest>(&s);
+            let clamped = clamp_acoustic_drive_db(db);
+            proptest::prop_assert!(clamped.is_finite() && (0.0..=6.0).contains(&clamped));
+        }
+    }
 }

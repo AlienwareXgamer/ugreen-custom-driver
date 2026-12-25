@@ -87,4 +87,11 @@ mod tests {
         encoded[last] = 0x00;
         assert_eq!(RcspFrame::decode(&encoded), Err(ProtoError::InvalidFraming));
     }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_rcsp_decode_never_panics(data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
+            let _ = RcspFrame::decode(&data);
+        }
+    }
 }

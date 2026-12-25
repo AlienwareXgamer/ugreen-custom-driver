@@ -88,4 +88,11 @@ mod tests {
             Err(ProtoError::ChecksumMismatch { .. })
         ));
     }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_ug1_decode_never_panics(data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
+            let _ = Ug1Frame::decode(&data);
+        }
+    }
 }

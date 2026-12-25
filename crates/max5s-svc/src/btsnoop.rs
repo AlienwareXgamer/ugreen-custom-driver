@@ -193,4 +193,11 @@ mod tests {
         assert_eq!(decoded[0].protocol, "RCSP");
         assert_eq!(decoded[0].opcode, 0x03);
     }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_btsnoop_parser_never_panics(data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
+            let _ = parse_btsnoop(&data);
+        }
+    }
 }

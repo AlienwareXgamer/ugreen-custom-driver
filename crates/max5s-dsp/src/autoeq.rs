@@ -71,4 +71,12 @@ Filter 2: ON PK Fc 1000 Hz Gain -2.0 dB Q 1.41
         assert_eq!(preset.bands[0].kind, FilterKind::LowShelf);
         assert_eq!(preset.bands[1].kind, FilterKind::Peak);
     }
+
+    proptest::proptest! {
+        #[test]
+        fn fuzz_autoeq_parser_never_panics(s in ".*") {
+            let preset = parse_autoeq_txt(&s);
+            proptest::prop_assert!(preset.active_count <= MAX_BANDS);
+        }
+    }
 }
