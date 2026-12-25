@@ -5,6 +5,7 @@ mod bt_scan;
 mod bt_transport;
 mod btsnoop;
 mod endpoints;
+mod overdrive;
 mod pipe_server;
 mod service;
 
@@ -64,6 +65,8 @@ enum Commands {
     Restore,
     /// Show EFX sAPO binding & audiodg.exe watchdog status
     ApoStatus,
+    /// Set Audio Overdrive profile (off | hires990 | gaming)
+    Overdrive { profile: String },
 }
 
 fn main() {
@@ -114,6 +117,21 @@ fn main() {
             println!("Backed up FxProperties endpoints: {}", journal.endpoint_fx_backups.len());
             println!("Watchdog policy: {} faults / {}s -> auto-restore", apo_bind::MAX_FAULTS_IN_WINDOW, apo_bind::FAULT_WINDOW.as_secs());
             Ok(())
+        }
+        Commands::Overdrive { profile } => {
+            let parsed = match profile.to_ascii_lowercase().as_str() {
+                "off" | "stock" => Ok(max5s_ipc::OverdriveProfile::OffStock),
+                "hires990" | "990" => Ok(max5s_ipc::OverdriveProfile::HiRes990k),
+                "gaming" | "lowlatency" => Ok(max5s_ipc::OverdriveProfile::LowLatencyGaming),
+                other => Err(format!("invalid overdrive profile '{other}' (expected off | hires990 | gaming)")),
+            };
+            parsed.and_then(|p| {
+                let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+                let mut engine = overdrive::OverdriveEngine::new();
+                let t = engine.apply_profile(p, &mut journal, &cli.journal)?;
+                println!("Overdrive Profile: {:?} | +6dB Headroom: {} | USB-C Buffer ms: {:?}", t.profile, t.headroom_6db_unlocked, t.usb_buffer_ms);
+                Ok(())
+            })
         }
     };
 
