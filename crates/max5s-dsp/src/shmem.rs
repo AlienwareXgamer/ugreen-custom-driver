@@ -28,6 +28,7 @@ pub struct TelemetryBlock {
     pub heartbeat: AtomicU64,
     pub peak_l_bits: AtomicU64,
     pub peak_r_bits: AtomicU64,
+    pub clipper_hits: AtomicU64,
 }
 
 impl Default for TelemetryBlock {
@@ -36,16 +37,24 @@ impl Default for TelemetryBlock {
             heartbeat: AtomicU64::new(0),
             peak_l_bits: AtomicU64::new(0),
             peak_r_bits: AtomicU64::new(0),
+            clipper_hits: AtomicU64::new(0),
         }
     }
 }
 
 impl TelemetryBlock {
     pub fn record_frame(&self, peak_l: f32, peak_r: f32) {
+        self.record_frame_with_clips(peak_l, peak_r, 0);
+    }
+
+    pub fn record_frame_with_clips(&self, peak_l: f32, peak_r: f32, clips: u64) {
         self.peak_l_bits
             .store((peak_l as f64).to_bits(), Ordering::Relaxed);
         self.peak_r_bits
             .store((peak_r as f64).to_bits(), Ordering::Relaxed);
+        if clips > 0 {
+            self.clipper_hits.fetch_add(clips, Ordering::Relaxed);
+        }
         self.heartbeat.fetch_add(1, Ordering::Release);
     }
 }

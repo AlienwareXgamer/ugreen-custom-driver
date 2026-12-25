@@ -4,7 +4,7 @@ use eframe::egui;
 use max5s_dsp::autoeq::parse_autoeq_txt;
 use max5s_dsp::peq::MAX_BANDS;
 use max5s_dsp::svf::BandParams;
-use max5s_ipc::{HeadphoneCommand, IpcRequest, IpcResponse};
+use max5s_ipc::{HeadphoneCommand, IpcRequest, IpcResponse, OverdriveProfile, OverdriveTelemetry};
 use max5s_proto::state::{
     AncMode, HeadphoneState, ONBOARD_EQ_BANDS_HZ, TransportLink, VoicePromptMode,
 };
@@ -25,6 +25,7 @@ struct Max5sApp {
     peq_bands: [BandParams; MAX_BANDS],
     autoeq_paste: String,
     apo_heartbeat: u64,
+    overdrive: OverdriveTelemetry,
 }
 
 impl Default for Max5sApp {
@@ -38,13 +39,14 @@ impl Default for Max5sApp {
             peq_bands: [BandParams::default(); MAX_BANDS],
             autoeq_paste: String::new(),
             apo_heartbeat: 0,
+            overdrive: OverdriveTelemetry::default(),
         }
     }
 }
 
 impl Max5sApp {
-    fn dispatch_cmd(&mut self, cmd: HeadphoneCommand) {
-        match ipc_client::send_ipc_request(&IpcRequest::SendCommand(cmd)) {
+    fn send_req(&mut self, req: IpcRequest) {
+        match ipc_client::send_ipc_request(&req) {
             Ok(IpcResponse::Ack(new_state)) => {
                 self.state = new_state;
                 self.status_line = "ACK confirmed by HP208".to_string();
@@ -61,6 +63,10 @@ impl Max5sApp {
                 self.status_line = e;
             }
         }
+    }
+
+    fn dispatch_cmd(&mut self, cmd: HeadphoneCommand) {
+        self.send_req(IpcRequest::SendCommand(cmd));
     }
 }
 
@@ -121,6 +127,35 @@ impl eframe::App for Max5sApp {
 
 impl Max5sApp {
     fn ui_control(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Audio Overdrive Control Deck");
+        ui.horizontal(|ui| {
+            for (label, prof) in [
+                ("Off / Stock", OverdriveProfile::OffStock),
+                ("Hi-Res 990k Overdrive", OverdriveProfile::HiRes990k),
+                ("Low-Latency Gaming Overdrive", OverdriveProfile::LowLatencyGaming),
+            ] {
+                if ui.selectable_label(self.overdrive.profile == prof, label).clicked() {
+                    self.overdrive.profile = prof;
+                    self.send_req(IpcRequest::SetOverdriveProfile(prof));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let rf_pill = if self.overdrive.wifi_24ghz_risk { "2.4 GHz Risk" } else { "3-DH5 Clean" };
+            let buf_pill = match self.overdrive.usb_buffer_ms {
+                Some(ms) => format!("USB-C Buffer: {ms:.2} ms"),
+                None => "USB-C Buffer: Fixed 10 ms".to_string(),
+            };
+            let hr_pill = if self.overdrive.headroom_6db_unlocked { "+6 dB Unlocked" } else { "Stock Headroom" };
+            ui.label(format!("[{rf_pill}]  [{buf_pill}]  [{hr_pill}]  [Clipper Hits: {}]  [Zero Kernel Risk · Auto-Rollback]", self.overdrive.clipper_hits));
+        });
+        let mut drive = self.overdrive.acoustic_drive_db;
+        if ui.add(egui::Slider::new(&mut drive, 0.0..=6.0).text("Acoustic Overdrive (dB)")).changed() {
+            self.overdrive.acoustic_drive_db = drive;
+            self.send_req(IpcRequest::SetAcousticDriveDb(drive));
+        }
+        ui.separator();
+
         ui.heading("Firmware & Radio Controls");
         ui.horizontal(|ui| {
             let mut ldac = self.state.ldac_enabled;
@@ -248,7 +283,9 @@ impl Max5sApp {
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 580.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 600.0])
+            .with_min_inner_size([960.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(

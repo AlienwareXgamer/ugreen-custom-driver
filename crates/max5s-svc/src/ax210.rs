@@ -149,6 +149,8 @@ pub fn restore_all(journal_path: &Path) -> Result<(), String> {
     journal.hfp_disabled = false;
     journal.avrcp_abs_vol_disabled = false;
     journal.ax210_power_tweaked = false;
+    journal.mmcss_pro_audio_modified = false;
+    journal.high_res_timer_active = false;
     journal.endpoint_fx_backups.clear();
     journal.save_atomic(journal_path).map_err(|e| e.to_string())?;
     Ok(())

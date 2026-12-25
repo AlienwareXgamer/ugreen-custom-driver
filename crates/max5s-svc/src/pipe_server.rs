@@ -73,7 +73,9 @@ pub fn run_pipe_server_once(journal_path: &Path) -> Result<(), String> {
                     Ok(()) => IpcResponse::Ack(HeadphoneState::default()),
                     Err(e) => IpcResponse::Error(e),
                 },
-                Ok(IpcRequest::SendCommand(_)) => {
+                Ok(IpcRequest::SendCommand(_))
+                | Ok(IpcRequest::SetOverdriveProfile(_))
+                | Ok(IpcRequest::SetAcousticDriveDb(_)) => {
                     IpcResponse::Error("Use verified HP208 opcodes to send live commands".to_string())
                 }
                 Err(e) => IpcResponse::Error(format!("Invalid IPC request: {e}")),
