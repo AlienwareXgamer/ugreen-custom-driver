@@ -1,0 +1,19 @@
+{
+  "model": "UGREEN Studio Max5s",
+  "model_id": "HP208",
+  "chipset": "JieLi JL7083F",
+  "protocols": ["ug1", "rcsp"],
+  "features": {
+    "anc_levels": 5,
+    "adaptive_anc": true,
+    "transparency": true,
+    "onboard_eq_bands": 8,
+    "ldac_toggle": true,
+    "multipoint": true,
+    "game_mode_ms": 80,
+    "spatial_audio": true,
+    "voice_prompts": ["English", "Chinese", "Beep"],
+    "button_remap": true
+  },
+  "write_verified": false
+}

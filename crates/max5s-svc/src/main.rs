@@ -1,13 +1,18 @@
 mod apo_bind;
+mod audio_calibrator;
 mod auto_ldac;
 mod ax210;
 mod bt_scan;
 mod bt_transport;
 mod btsnoop;
 mod endpoints;
+mod etw_orchestrator;
+mod guardrails;
 mod overdrive;
 mod pipe_server;
 mod service;
+mod smart_anc;
+mod voice_shield;
 
 use clap::{Parser, Subcommand};
 use max5s_ipc::StateJournal;
@@ -67,6 +72,14 @@ enum Commands {
     ApoStatus,
     /// Set Audio Overdrive profile (off | hires990 | gaming)
     Overdrive { profile: String },
+    /// Simulate Valorant ETW Match Mode Enter/Exit orchestration
+    SimulateMatch {
+        action: String,
+        #[arg(long, default_value = "VALORANT-Win64-Shipping.exe")]
+        exe: String,
+    },
+    /// Run stepped-sine digital loopback transfer calibration
+    AudioCalibrate,
 }
 
 fn main() {
@@ -132,6 +145,51 @@ fn main() {
                 println!("Overdrive Profile: {:?} | +6dB Headroom: {} | USB-C Buffer ms: {:?}", t.profile, t.headroom_6db_unlocked, t.usb_buffer_ms);
                 Ok(())
             })
+        }
+        Commands::SimulateMatch { action, exe } => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            let mut engine = overdrive::OverdriveEngine::new();
+            let link = endpoints::detect_hp208_transport()
+                .unwrap_or(max5s_proto::state::TransportLink::Bluetooth);
+            match action.to_ascii_lowercase().as_str() {
+                "enter" => {
+                    etw_orchestrator::MatchModeOrchestrator::on_game_start(
+                        &exe,
+                        link,
+                        &mut engine,
+                        &mut journal,
+                        &cli.journal,
+                    ).map(|tr| println!("Match Enter ({link:?}): {tr:?}"))
+                }
+                "exit" => {
+                    etw_orchestrator::MatchModeOrchestrator::on_game_exit(
+                        &exe,
+                        &mut engine,
+                        &mut journal,
+                        &cli.journal,
+                    ).map(|tr| println!("Match Exit: {tr:?}"))
+                }
+                other => Err(format!("expected 'enter' or 'exit', got '{other}'")),
+            }
+        }
+        Commands::AudioCalibrate => {
+            let mut engine = max5s_dsp::peq::PeqEngine::new(48000.0);
+            let report = audio_calibrator::run_digital_loopback_sweep(&mut engine, 48000.0);
+            println!("=== Studio Loopback Transfer Calibration (48 kHz) ===");
+            for p in &report.points {
+                println!(
+                    "  {:>6.0} Hz | target={:+.2} dB | measured={:+.4} dB | err={:+.4} dB",
+                    p.freq_hz, p.target_db, p.measured_db, p.error_db
+                );
+            }
+            println!(
+                "Max |err|: {:.4} dB | Limiter Pumping: {} | NaN Faults: {} | Result: {}",
+                report.max_abs_error_db,
+                report.limiter_pumping_detected,
+                report.nan_faults,
+                if report.passed { "PASS" } else { "FAIL" }
+            );
+            Ok(())
         }
     };
 

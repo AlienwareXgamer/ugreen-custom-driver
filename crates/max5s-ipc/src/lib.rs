@@ -73,12 +73,32 @@ pub fn clamp_acoustic_drive_db(db: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioAutomationConfig {
+    pub etw_valorant_auto: bool,
+    pub discord_stereo_shield: bool,
+    pub auto_transparency_on_pause: bool,
+    pub anc_hotkey_enabled: bool,
+}
+
+impl Default for AudioAutomationConfig {
+    fn default() -> Self {
+        Self {
+            etw_valorant_auto: true,
+            discord_stereo_shield: true,
+            auto_transparency_on_pause: false,
+            anc_hotkey_enabled: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetSnapshot,
     SendCommand(HeadphoneCommand),
     SetOverdriveProfile(OverdriveProfile),
     SetAcousticDriveDb(f32),
+    SetAutomationConfig(AudioAutomationConfig),
     RestoreDefaults,
 }
 

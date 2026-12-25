@@ -3,8 +3,12 @@ mod ipc_client;
 use eframe::egui;
 use max5s_dsp::autoeq::parse_autoeq_txt;
 use max5s_dsp::peq::MAX_BANDS;
+use max5s_dsp::presets::CompareSlot;
 use max5s_dsp::svf::BandParams;
-use max5s_ipc::{HeadphoneCommand, IpcRequest, IpcResponse, OverdriveProfile, OverdriveTelemetry};
+use max5s_ipc::{
+    AudioAutomationConfig, HeadphoneCommand, IpcRequest, IpcResponse, OverdriveProfile,
+    OverdriveTelemetry,
+};
 use max5s_proto::state::{
     AncMode, HeadphoneState, ONBOARD_EQ_BANDS_HZ, TransportLink, VoicePromptMode,
 };
@@ -26,6 +30,9 @@ struct Max5sApp {
     autoeq_paste: String,
     apo_heartbeat: u64,
     overdrive: OverdriveTelemetry,
+    automation: AudioAutomationConfig,
+    compare_slot: CompareSlot,
+    device_profile: String,
 }
 
 impl Default for Max5sApp {
@@ -40,6 +47,9 @@ impl Default for Max5sApp {
             autoeq_paste: String::new(),
             apo_heartbeat: 0,
             overdrive: OverdriveTelemetry::default(),
+            automation: AudioAutomationConfig::default(),
+            compare_slot: CompareSlot::ProfileA,
+            device_profile: "UGREEN Studio Max5s (HP208)".to_string(),
         }
     }
 }
@@ -73,12 +83,28 @@ impl Max5sApp {
 impl eframe::App for Max5sApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(14, 16, 20);
+        visuals.panel_fill = egui::Color32::from_rgb(8, 9, 11);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(245, 166, 35);
         ctx.set_visuals(visuals);
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Ugreen custom Driver — Studio Max5s (HP208)");
+                ui.heading("Ugreen custom Driver");
+                ui.separator();
+                egui::ComboBox::from_id_salt("device_profile")
+                    .selected_text(&self.device_profile)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.device_profile,
+                            "UGREEN Studio Max5s (HP208)".to_string(),
+                            "UGREEN Studio Max5s (HP208)",
+                        );
+                        ui.selectable_value(
+                            &mut self.device_profile,
+                            "UGREEN HiTune Max5c (HP203)".to_string(),
+                            "UGREEN HiTune Max5c (HP203)",
+                        );
+                    });
                 ui.separator();
                 let badge = match self.state.link {
                     TransportLink::Bluetooth if self.state.ldac_enabled => "LDAC 990 kbps",
@@ -217,6 +243,19 @@ impl Max5sApp {
                 }
             }
         });
+
+        ui.separator();
+        ui.heading("Automation & Context Rules");
+        ui.horizontal(|ui| {
+            let mut changed = false;
+            changed |= ui.checkbox(&mut self.automation.etw_valorant_auto, "Valorant ETW Auto").changed();
+            changed |= ui.checkbox(&mut self.automation.discord_stereo_shield, "Discord Stereo Shield").changed();
+            changed |= ui.checkbox(&mut self.automation.anc_hotkey_enabled, "ANC Hotkey").changed();
+            changed |= ui.checkbox(&mut self.automation.auto_transparency_on_pause, "Auto-Transparency on Pause").changed();
+            if changed {
+                self.send_req(IpcRequest::SetAutomationConfig(self.automation.clone()));
+            }
+        });
     }
 
     fn ui_eq_studio(&mut self, ui: &mut egui::Ui) {
@@ -236,8 +275,20 @@ impl Max5sApp {
         });
 
         ui.separator();
-        ui.heading("Host 16-Band PEQ & AutoEQ Import");
-        ui.label(format!("APO Heartbeat: {} | APO Bound: {}", self.apo_heartbeat, self.apo_bound));
+        ui.heading("Host 16-Band PEQ, A/B Compare & Loopback Calibration");
+        ui.horizontal(|ui| {
+            ui.label(format!("APO Heartbeat: {} | APO Bound: {}", self.apo_heartbeat, self.apo_bound));
+            ui.separator();
+            ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileA, "Profile A");
+            ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileB, "Profile B");
+            ui.selectable_value(&mut self.compare_slot, CompareSlot::Bypass, "Bypass");
+            if ui.button("Run Loopback Sweep").clicked() {
+                let _ = std::process::Command::new("cargo")
+                    .args(["run", "-p", "max5s-svc", "--", "audio-calibrate"])
+                    .spawn();
+                self.status_line = "Started digital loopback sweep".to_string();
+            }
+        });
         ui.text_edit_multiline(&mut self.autoeq_paste);
         if ui.button("Import AutoEQ .txt").clicked() {
             let parsed = parse_autoeq_txt(&self.autoeq_paste);
