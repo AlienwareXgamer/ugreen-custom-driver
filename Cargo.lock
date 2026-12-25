@@ -1358,6 +1358,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "max5s-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "max5s-ipc",
+ "serde_json",
+]
+
+[[package]]
 name = "max5s-dsp"
 version = "0.1.0"
 dependencies = [

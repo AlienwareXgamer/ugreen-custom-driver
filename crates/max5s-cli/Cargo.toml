@@ -1,0 +1,10 @@
+[package]
+name = "max5s-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+max5s-ipc = { path = "../max5s-ipc" }
+clap.workspace = true
+serde_json.workspace = true

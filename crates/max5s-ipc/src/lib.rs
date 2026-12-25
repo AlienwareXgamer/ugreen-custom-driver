@@ -1,3 +1,4 @@
+pub mod profile_io;
 pub mod updater;
 
 use max5s_proto::state::{AncMode, HeadphoneState, VoicePromptMode};
