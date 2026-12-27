@@ -59,7 +59,12 @@ impl RfcommTransport {
                         .map_err(|e| e.to_string())?
                         .get()
                         .map_err(|e| e.to_string())?;
-                    if rfcomm.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0) > 0 {
+                    if rfcomm
+                        .Services()
+                        .map(|s| s.Size().unwrap_or(0))
+                        .unwrap_or(0)
+                        > 0
+                    {
                         self.connected = true;
                         return Ok(());
                     }
@@ -88,7 +93,10 @@ impl BtTransport for RfcommTransport {
         if !self.connected {
             return Err("RFCOMM transport is not connected".to_string());
         }
-        Err("RFCOMM StreamSocket I/O requires verified HP208 RFCOMM channel from bt-scan".to_string())
+        Err(
+            "RFCOMM StreamSocket I/O requires verified HP208 RFCOMM channel from bt-scan"
+                .to_string(),
+        )
     }
 }
 

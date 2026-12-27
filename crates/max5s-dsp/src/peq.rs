@@ -37,7 +37,11 @@ impl PeqEngine {
     }
 
     pub fn set_acoustic_drive_db(&mut self, db: f64) {
-        let clamped = if db.is_finite() { db.clamp(0.0, 6.0) } else { 0.0 };
+        let clamped = if db.is_finite() {
+            db.clamp(0.0, 6.0)
+        } else {
+            0.0
+        };
         self.acoustic_drive_linear = 10.0_f64.powf(clamped / 20.0);
     }
 

@@ -48,7 +48,9 @@ impl OverdriveEngine {
                 journal.high_res_timer_active = true;
             }
         }
-        journal.save_atomic(journal_path).map_err(|e| e.to_string())?;
+        journal
+            .save_atomic(journal_path)
+            .map_err(|e| e.to_string())?;
         Ok(self.telemetry.clone())
     }
 }

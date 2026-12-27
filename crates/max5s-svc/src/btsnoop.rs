@@ -18,7 +18,8 @@ pub struct DecodedPacket {
 }
 
 pub fn run_decode_btsnoop(path: &Path, out: Option<&Path>) -> Result<(), String> {
-    let data = std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let data =
+        std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let packets = parse_btsnoop(&data)?;
 
     println!(
@@ -153,7 +154,11 @@ fn scan_frames(
 }
 
 fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

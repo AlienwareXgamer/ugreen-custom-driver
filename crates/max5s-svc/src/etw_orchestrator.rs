@@ -32,7 +32,8 @@ impl MatchModeOrchestrator {
 
         match link {
             TransportLink::Bluetooth => {
-                let t = overdrive.apply_profile(OverdriveProfile::HiRes990k, journal, journal_path)?;
+                let t =
+                    overdrive.apply_profile(OverdriveProfile::HiRes990k, journal, journal_path)?;
                 Ok(Some(MatchTransition {
                     in_match: true,
                     bt_game_mode: Some(true),
@@ -116,7 +117,10 @@ mod tests {
         .expect("usbc enter")
         .expect("some transition");
         assert_eq!(usbc_enter.bt_game_mode, None);
-        assert_eq!(usbc_enter.overdrive_profile, OverdriveProfile::LowLatencyGaming);
+        assert_eq!(
+            usbc_enter.overdrive_profile,
+            OverdriveProfile::LowLatencyGaming
+        );
 
         let exit = MatchModeOrchestrator::on_game_exit(
             "VALORANT-Win64-Shipping.exe",

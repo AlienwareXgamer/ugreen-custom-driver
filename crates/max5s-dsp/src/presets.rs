@@ -62,7 +62,10 @@ mod tests {
     #[test]
     fn preset_library_ab_and_bypass() {
         let mut lib = PresetLibrary::new();
-        lib.import_txt("Harman", "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.41");
+        lib.import_txt(
+            "Harman",
+            "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.41",
+        );
         lib.import_txt("Flat", "Preamp: 0.0 dB");
         lib.slot_a = Some("Harman".to_string());
         lib.slot_b = Some("Flat".to_string());

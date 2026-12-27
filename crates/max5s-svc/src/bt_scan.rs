@@ -7,7 +7,8 @@ pub fn run_bt_scan() -> Result<(), String> {
         DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
     };
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
     };
 
     println!("=== Ugreen custom Driver: Read-Only Bluetooth & Audio Endpoint Scan ===");
@@ -80,7 +81,8 @@ pub fn run_bt_scan() -> Result<(), String> {
             println!("  - {name}{tag} ({id})");
 
             if is_target
-                && let Ok(op) = BluetoothLEDevice::FromIdAsync(&info.Id().map_err(|e| e.to_string())?)
+                && let Ok(op) =
+                    BluetoothLEDevice::FromIdAsync(&info.Id().map_err(|e| e.to_string())?)
                 && let Ok(ble_dev) = op.get()
             {
                 if let Ok(addr) = ble_dev.BluetoothAddress() {
@@ -128,30 +130,38 @@ pub fn run_bt_scan() -> Result<(), String> {
 
     // 3. Active Core Audio Render Endpoints (BTHENUM\ vs USB\)
     println!("\n[3/3] Active Core Audio Render Endpoints:");
-    // SAFETY: COM initialization/uninitialization is balanced on this thread.
+    // SAFETY: COM objects are dropped and `PWSTR`s freed before balanced `CoUninitialize`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
-        let collection = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .map_err(|e| e.to_string())?;
-        let ep_count = collection.GetCount().unwrap_or(0);
-        for i in 0..ep_count {
-            if let Ok(dev) = collection.Item(i) {
-                let id_pwstr = dev.GetId().map_err(|e| e.to_string())?;
-                let id_str = id_pwstr.to_string().unwrap_or_default();
-                let transport = if id_str.contains("BTHENUM") {
-                    "BT"
-                } else if id_str.contains("USB") {
-                    "USB-C"
-                } else {
-                    "Other"
-                };
-                println!("  - [{transport}] ID={id_str}");
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let res = (|| -> Result<(), String> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| e.to_string())?;
+            let collection = enumerator
+                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                .map_err(|e| e.to_string())?;
+            let ep_count = collection.GetCount().unwrap_or(0);
+            for i in 0..ep_count {
+                if let Ok(dev) = collection.Item(i) {
+                    let id_pwstr = dev.GetId().map_err(|e| e.to_string())?;
+                    let id_str = id_pwstr.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(id_pwstr.0 as *const _));
+                    let transport = if id_str.contains("BTHENUM") {
+                        "BT"
+                    } else if id_str.contains("USB") {
+                        "USB-C"
+                    } else {
+                        "Other"
+                    };
+                    println!("  - [{transport}] ID={id_str}");
+                }
             }
+            Ok(())
+        })();
+        if com_ok {
+            CoUninitialize();
         }
-        CoUninitialize();
+        res?;
     }
 
     Ok(())

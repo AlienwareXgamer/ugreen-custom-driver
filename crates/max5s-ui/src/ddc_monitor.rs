@@ -73,7 +73,9 @@ fn set_vcp_with_retry(vcp_code: u8, value: u32) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("DDC/CI SetVCPFeature(0x{vcp_code:02X}, {value}) failed after retries"))
+    Err(format!(
+        "DDC/CI SetVCPFeature(0x{vcp_code:02X}, {value}) failed after retries"
+    ))
 }
 
 #[cfg(not(windows))]
@@ -99,8 +101,8 @@ impl Drop for PhysicalMonitorsGuard {
 #[cfg(windows)]
 fn set_vcp_first_monitor(vcp_code: u8, value: u32) -> Result<(), String> {
     use windows::Win32::Devices::Display::{
-        GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR,
-        PHYSICAL_MONITOR, SetVCPFeature,
+        GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
+        SetVCPFeature,
     };
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
@@ -181,7 +183,10 @@ pub fn run_ddc_probe() -> Result<(), String> {
         );
     }
 
-    println!("=== Session 1 DDC/CI Monitor Probe ({} HMONITORs) ===", hmons.len());
+    println!(
+        "=== Session 1 DDC/CI Monitor Probe ({} HMONITORs) ===",
+        hmons.len()
+    );
     for (idx, hmon) in hmons.into_iter().enumerate() {
         let mut count = 0u32;
         if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count) }.is_ok() && count > 0

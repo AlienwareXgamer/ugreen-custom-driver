@@ -103,10 +103,14 @@ fn main() {
         Commands::RunService { console } => service::run_service_main(console, &cli.journal),
         Commands::Ax210Check => {
             let report = ax210::check_ax210_hygiene();
-            let link = endpoints::detect_hp208_transport().unwrap_or(max5s_proto::state::TransportLink::Disconnected);
+            let link = endpoints::detect_hp208_transport()
+                .unwrap_or(max5s_proto::state::TransportLink::Disconnected);
             println!("=== Intel AX210 & HP208 Hygiene ===");
             println!("Active HP208 Link: {link:?}");
-            println!("AVRCP DisableAbsoluteVolume: {}", report.avrcp_abs_vol_disabled);
+            println!(
+                "AVRCP DisableAbsoluteVolume: {}",
+                report.avrcp_abs_vol_disabled
+            );
             println!("Wi-Fi Band: {}", report.wifi_band_note);
             println!("USB Power: {}", report.usb_power_note);
             Ok(())
@@ -140,8 +144,15 @@ fn main() {
         Commands::ApoStatus => {
             let journal = StateJournal::load(&cli.journal).unwrap_or_default();
             println!("=== EFX sAPO & audiodg.exe Watchdog Status ===");
-            println!("Backed up FxProperties endpoints: {}", journal.endpoint_fx_backups.len());
-            println!("Watchdog policy: {} faults / {}s -> auto-restore", apo_bind::MAX_FAULTS_IN_WINDOW, apo_bind::FAULT_WINDOW.as_secs());
+            println!(
+                "Backed up FxProperties endpoints: {}",
+                journal.endpoint_fx_backups.len()
+            );
+            println!(
+                "Watchdog policy: {} faults / {}s -> auto-restore",
+                apo_bind::MAX_FAULTS_IN_WINDOW,
+                apo_bind::FAULT_WINDOW.as_secs()
+            );
             Ok(())
         }
         Commands::Overdrive { profile } => {
@@ -149,13 +160,18 @@ fn main() {
                 "off" | "stock" => Ok(max5s_ipc::OverdriveProfile::OffStock),
                 "hires990" | "990" => Ok(max5s_ipc::OverdriveProfile::HiRes990k),
                 "gaming" | "lowlatency" => Ok(max5s_ipc::OverdriveProfile::LowLatencyGaming),
-                other => Err(format!("invalid overdrive profile '{other}' (expected off | hires990 | gaming)")),
+                other => Err(format!(
+                    "invalid overdrive profile '{other}' (expected off | hires990 | gaming)"
+                )),
             };
             parsed.and_then(|p| {
                 let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
                 let mut engine = overdrive::OverdriveEngine::new();
                 let t = engine.apply_profile(p, &mut journal, &cli.journal)?;
-                println!("Overdrive Profile: {:?} | +6dB Headroom: {} | USB-C Buffer ms: {:?}", t.profile, t.headroom_6db_unlocked, t.usb_buffer_ms);
+                println!(
+                    "Overdrive Profile: {:?} | +6dB Headroom: {} | USB-C Buffer ms: {:?}",
+                    t.profile, t.headroom_6db_unlocked, t.usb_buffer_ms
+                );
                 Ok(())
             })
         }
@@ -165,23 +181,21 @@ fn main() {
             let link = endpoints::detect_hp208_transport()
                 .unwrap_or(max5s_proto::state::TransportLink::Bluetooth);
             match action.to_ascii_lowercase().as_str() {
-                "enter" => {
-                    etw_orchestrator::MatchModeOrchestrator::on_game_start(
-                        &exe,
-                        link,
-                        &mut engine,
-                        &mut journal,
-                        &cli.journal,
-                    ).map(|tr| println!("Match Enter ({link:?}): {tr:?}"))
-                }
-                "exit" => {
-                    etw_orchestrator::MatchModeOrchestrator::on_game_exit(
-                        &exe,
-                        &mut engine,
-                        &mut journal,
-                        &cli.journal,
-                    ).map(|tr| println!("Match Exit: {tr:?}"))
-                }
+                "enter" => etw_orchestrator::MatchModeOrchestrator::on_game_start(
+                    &exe,
+                    link,
+                    &mut engine,
+                    &mut journal,
+                    &cli.journal,
+                )
+                .map(|tr| println!("Match Enter ({link:?}): {tr:?}")),
+                "exit" => etw_orchestrator::MatchModeOrchestrator::on_game_exit(
+                    &exe,
+                    &mut engine,
+                    &mut journal,
+                    &cli.journal,
+                )
+                .map(|tr| println!("Match Exit: {tr:?}")),
                 other => Err(format!("expected 'enter' or 'exit', got '{other}'")),
             }
         }
@@ -212,7 +226,10 @@ fn main() {
             );
             println!("Drift items: {}", report.items.len());
             for item in &report.items {
-                println!("  [{:?}] {}: {}", item.severity, item.component, item.observed);
+                println!(
+                    "  [{:?}] {}: {}",
+                    item.severity, item.component, item.observed
+                );
             }
             Ok(())
         }

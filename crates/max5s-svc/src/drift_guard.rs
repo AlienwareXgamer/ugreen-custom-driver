@@ -60,7 +60,9 @@ pub fn heal_stack(
         }
     }
     if healed > 0 {
-        journal.save_atomic(journal_path).map_err(|e| e.to_string())?;
+        journal
+            .save_atomic(journal_path)
+            .map_err(|e| e.to_string())?;
     }
     Ok(healed)
 }

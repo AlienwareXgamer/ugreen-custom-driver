@@ -11,7 +11,9 @@ pub fn redact_pii(input: &str) -> String {
         out.push_str(&rest[..idx]);
         out.push_str(r"C:\Users\<REDACTED>");
         let after = &rest[idx + r"C:\Users\".len()..];
-        let end = after.find(['\\', '/', '"', ' ', '\n', '\r']).unwrap_or(after.len());
+        let end = after
+            .find(['\\', '/', '"', ' ', '\n', '\r'])
+            .unwrap_or(after.len());
         rest = &after[end..];
     }
     out.push_str(rest);
@@ -71,7 +73,10 @@ fn is_ipv4(s: &str) -> bool {
 
 pub fn export_sanitized_diagnostics(out_path: &Path, journal_path: &Path) -> Result<(), String> {
     let journal = StateJournal::load(journal_path).map_err(|e| e.to_string())?;
-    let report = audit_stack(Path::new(r"C:\Program Files\Max5sStudio\max5s_eq_apo.dll"), &journal);
+    let report = audit_stack(
+        Path::new(r"C:\Program Files\Max5sStudio\max5s_eq_apo.dll"),
+        &journal,
+    );
     let raw = serde_json::to_string_pretty(&serde_json::json!({
         "journal": journal,
         "drift_report": report,

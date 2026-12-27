@@ -159,9 +159,15 @@ impl Max5sApp {
             for (label, prof) in [
                 ("Off / Stock", OverdriveProfile::OffStock),
                 ("Hi-Res 990k Overdrive", OverdriveProfile::HiRes990k),
-                ("Low-Latency Gaming Overdrive", OverdriveProfile::LowLatencyGaming),
+                (
+                    "Low-Latency Gaming Overdrive",
+                    OverdriveProfile::LowLatencyGaming,
+                ),
             ] {
-                if ui.selectable_label(self.overdrive.profile == prof, label).clicked() {
+                if ui
+                    .selectable_label(self.overdrive.profile == prof, label)
+                    .clicked()
+                {
                     self.overdrive.profile = prof;
                     self.send_req(IpcRequest::SetOverdriveProfile(prof));
                 }
@@ -177,7 +183,10 @@ impl Max5sApp {
             ui.label(format!("[{rf_pill}]  [{buf_pill}]  [{hr_pill}]  [Clipper Hits: {}]  [Zero Kernel Risk · Auto-Rollback]", self.overdrive.clipper_hits));
         });
         let mut drive = self.overdrive.acoustic_drive_db;
-        if ui.add(egui::Slider::new(&mut drive, 0.0..=6.0).text("Acoustic Overdrive (dB)")).changed() {
+        if ui
+            .add(egui::Slider::new(&mut drive, 0.0..=6.0).text("Acoustic Overdrive (dB)"))
+            .changed()
+        {
             self.overdrive.acoustic_drive_db = drive;
             self.send_req(IpcRequest::SetAcousticDriveDb(drive));
         }
@@ -214,7 +223,10 @@ impl Max5sApp {
                 ("Lv 4", AncMode::Manual(4)),
                 ("Lv 5", AncMode::Manual(5)),
             ] {
-                if ui.selectable_label(self.state.anc_mode == mode, label).clicked() {
+                if ui
+                    .selectable_label(self.state.anc_mode == mode, label)
+                    .clicked()
+                {
                     self.dispatch_cmd(HeadphoneCommand::SetAnc(mode));
                 }
             }
@@ -239,7 +251,10 @@ impl Max5sApp {
                 ("Chinese", VoicePromptMode::Chinese),
                 ("Beep", VoicePromptMode::Beep),
             ] {
-                if ui.selectable_label(self.state.voice_prompt == vp, label).clicked() {
+                if ui
+                    .selectable_label(self.state.voice_prompt == vp, label)
+                    .clicked()
+                {
                     self.dispatch_cmd(HeadphoneCommand::SetVoicePrompt(vp));
                 }
             }
@@ -249,10 +264,24 @@ impl Max5sApp {
         ui.heading("Automation & Context Rules");
         ui.horizontal(|ui| {
             let mut changed = false;
-            changed |= ui.checkbox(&mut self.automation.etw_valorant_auto, "Valorant ETW Auto").changed();
-            changed |= ui.checkbox(&mut self.automation.discord_stereo_shield, "Discord Stereo Shield").changed();
-            changed |= ui.checkbox(&mut self.automation.anc_hotkey_enabled, "ANC Hotkey").changed();
-            changed |= ui.checkbox(&mut self.automation.auto_transparency_on_pause, "Auto-Transparency on Pause").changed();
+            changed |= ui
+                .checkbox(&mut self.automation.etw_valorant_auto, "Valorant ETW Auto")
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut self.automation.discord_stereo_shield,
+                    "Discord Stereo Shield",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.automation.anc_hotkey_enabled, "ANC Hotkey")
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut self.automation.auto_transparency_on_pause,
+                    "Auto-Transparency on Pause",
+                )
+                .changed();
             if changed {
                 self.send_req(IpcRequest::SetAutomationConfig(self.automation.clone()));
             }
@@ -278,7 +307,10 @@ impl Max5sApp {
         ui.separator();
         ui.heading("Host 16-Band PEQ, A/B Compare & Loopback Calibration");
         ui.horizontal(|ui| {
-            ui.label(format!("APO Heartbeat: {} | APO Bound: {}", self.apo_heartbeat, self.apo_bound));
+            ui.label(format!(
+                "APO Heartbeat: {} | APO Bound: {}",
+                self.apo_heartbeat, self.apo_bound
+            ));
             ui.separator();
             ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileA, "Profile A");
             ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileB, "Profile B");
@@ -304,7 +336,10 @@ impl Max5sApp {
     fn ui_diagnostics(&mut self, ui: &mut egui::Ui) {
         ui.heading("Intel AX210 & Windows 11 Compliance");
         ui.label("Keep AX210 Wi-Fi on 5 GHz or 6 GHz for 3-DH5 LDAC 990 kbps stability.");
-        ui.label(format!("HFP Stereo-Lock Active: {}", self.hfp_locked_stereo));
+        ui.label(format!(
+            "HFP Stereo-Lock Active: {}",
+            self.hfp_locked_stereo
+        ));
 
         ui.horizontal(|ui| {
             if ui.button("Run WPR ETW LDAC Verification").clicked() {
