@@ -1354,6 +1354,7 @@ name = "max5s-apo"
 version = "0.1.0"
 dependencies = [
  "max5s-dsp",
+ "max5s-ipc",
  "windows",
 ]
 
