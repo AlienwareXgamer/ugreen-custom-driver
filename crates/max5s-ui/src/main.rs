@@ -1,12 +1,16 @@
 mod ddc_monitor;
 mod dwm_tray;
+mod hero_visuals;
 mod ipc_client;
 mod layout;
+mod theme;
+mod tuf_v6;
+mod win11_chrome;
 
 use eframe::egui;
 use layout::{
-    ObsidianPalette, ResponsiveSpec, obsidian_visuals, paint_bode_peq_canvas, paint_clipped_card,
-    paint_peak_meter, split_columns, split_rows,
+    ObsidianPalette, ResponsiveSpec, paint_bode_peq_canvas, paint_clipped_card, paint_peak_meter,
+    split_columns, split_rows,
 };
 use max5s_dsp::autoeq::parse_autoeq_txt;
 use max5s_dsp::peq::{MAX_BANDS, compute_auto_preamp_db};
@@ -753,8 +757,9 @@ fn main() -> eframe::Result<()> {
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 680.0])
-            .with_min_inner_size([960.0, 600.0])
+            .with_decorations(true)
+            .with_inner_size([1040.0, 680.0])
+            .with_min_inner_size([640.0, 500.0])
             .with_visible(!start_minimized),
         ..Default::default()
     };
@@ -762,8 +767,12 @@ fn main() -> eframe::Result<()> {
         dwm_tray::APP_WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(obsidian_visuals());
-            Ok(Box::new(Max5sApp::new(start_minimized)))
+            theme::install_studio_fonts(&cc.egui_ctx);
+            theme::apply_studio_style(&cc.egui_ctx, 1.0);
+            let chrome_ok = win11_chrome::apply_win11_chrome(cc, false);
+            let mut app = Max5sApp::new(start_minimized);
+            app.dwm_applied = chrome_ok;
+            Ok(Box::new(app))
         }),
     )
 }
