@@ -54,6 +54,8 @@ pub struct ServiceRuntime {
     pub headphone: HeadphoneState,
     pub overdrive: OverdriveEngine,
     pub automation: AudioAutomationConfig,
+    #[cfg(windows)]
+    shmem_host: Option<crate::apo_bind::ApoShmemHost>,
 }
 
 #[allow(dead_code)]
@@ -67,6 +69,27 @@ impl ServiceRuntime {
             headphone: HeadphoneState::default(),
             overdrive: OverdriveEngine::new(),
             automation: AudioAutomationConfig::default(),
+            #[cfg(windows)]
+            shmem_host: None,
+        }
+    }
+
+    pub fn attach_shmem_host(&mut self) {
+        #[cfg(windows)]
+        {
+            self.shmem_host = crate::apo_bind::ApoShmemHost::create().ok();
+            self.publish_shmem_control();
+        }
+    }
+
+    fn publish_shmem_control(&mut self) {
+        #[cfg(windows)]
+        if let Some(host) = self.shmem_host.as_mut() {
+            let snap = max5s_dsp::shmem::ControlSnapshot {
+                acoustic_drive_db: self.overdrive.telemetry.acoustic_drive_db as f64,
+                ..Default::default()
+            };
+            host.publish_control(&snap);
         }
     }
 
@@ -94,6 +117,7 @@ impl ServiceRuntime {
                         &mut self.journal,
                         &self.journal_path,
                     );
+                    self.publish_shmem_control();
                     IpcResponse::Ack(self.headphone.clone())
                 }
                 Err(e) => IpcResponse::Error(e),
@@ -103,13 +127,17 @@ impl ServiceRuntime {
                     .overdrive
                     .apply_profile(prof, &mut self.journal, &self.journal_path)
                 {
-                    Ok(_) => IpcResponse::Ack(self.headphone.clone()),
+                    Ok(_) => {
+                        self.publish_shmem_control();
+                        IpcResponse::Ack(self.headphone.clone())
+                    }
                     Err(e) => IpcResponse::Error(e),
                 }
             }
             IpcRequest::SetAcousticDriveDb(db) => {
                 let clamped = clamp_acoustic_drive_db(db);
                 self.overdrive.telemetry.acoustic_drive_db = clamped;
+                self.publish_shmem_control();
                 IpcResponse::Ack(self.headphone.clone())
             }
             IpcRequest::SetAutomationConfig(cfg) => {
@@ -439,6 +467,7 @@ pub fn run_pipe_server_loop(
     use windows::core::HSTRING;
 
     let mut runtime = ServiceRuntime::load(journal_path, opcodes_path);
+    runtime.attach_shmem_host();
 
     let sddl_h = HSTRING::from(PIPE_SDDL);
     let mut sd = PSECURITY_DESCRIPTOR::default();
