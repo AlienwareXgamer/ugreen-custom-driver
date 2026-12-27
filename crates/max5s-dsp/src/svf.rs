@@ -35,6 +35,8 @@ impl Default for BandParams {
 /// Zero-allocation f64 Cytomic TPT State Variable Filter (stereo).
 #[derive(Debug, Clone, Copy)]
 pub struct CytomicSvf {
+    g: f64,
+    k: f64,
     a1: f64,
     a2: f64,
     a3: f64,
@@ -56,6 +58,8 @@ impl Default for CytomicSvf {
 impl CytomicSvf {
     pub const fn new() -> Self {
         Self {
+            g: 0.0,
+            k: 0.0,
             a1: 0.0,
             a2: 0.0,
             a3: 0.0,
@@ -78,6 +82,8 @@ impl CytomicSvf {
 
     pub fn set_params(&mut self, params: BandParams, sample_rate: f64) {
         if !params.enabled || matches!(params.kind, FilterKind::Bypass) || sample_rate <= 0.0 {
+            self.g = 0.0;
+            self.k = 0.0;
             self.m0 = 1.0;
             self.m1 = 0.0;
             self.m2 = 0.0;
@@ -90,6 +96,8 @@ impl CytomicSvf {
 
         match params.kind {
             FilterKind::Bypass => {
+                self.g = 0.0;
+                self.k = 0.0;
                 self.m0 = 1.0;
                 self.m1 = 0.0;
                 self.m2 = 0.0;
@@ -97,6 +105,8 @@ impl CytomicSvf {
             FilterKind::Peak => {
                 let g = (PI * fc / sample_rate).tan();
                 let k = 1.0 / (q * a);
+                self.g = g;
+                self.k = k;
                 self.a1 = 1.0 / (1.0 + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
@@ -107,6 +117,8 @@ impl CytomicSvf {
             FilterKind::LowShelf => {
                 let g = (PI * fc / sample_rate).tan() / a.sqrt();
                 let k = 1.0 / q;
+                self.g = g;
+                self.k = k;
                 self.a1 = 1.0 / (1.0 + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
@@ -117,6 +129,8 @@ impl CytomicSvf {
             FilterKind::HighShelf => {
                 let g = (PI * fc / sample_rate).tan() * a.sqrt();
                 let k = 1.0 / q;
+                self.g = g;
+                self.k = k;
                 self.a1 = 1.0 / (1.0 + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
@@ -127,6 +141,8 @@ impl CytomicSvf {
             FilterKind::LowPass => {
                 let g = (PI * fc / sample_rate).tan();
                 let k = 1.0 / q;
+                self.g = g;
+                self.k = k;
                 self.a1 = 1.0 / (1.0 + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
@@ -137,6 +153,8 @@ impl CytomicSvf {
             FilterKind::HighPass => {
                 let g = (PI * fc / sample_rate).tan();
                 let k = 1.0 / q;
+                self.g = g;
+                self.k = k;
                 self.a1 = 1.0 / (1.0 + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
@@ -145,6 +163,23 @@ impl CytomicSvf {
                 self.m2 = -1.0;
             }
         }
+    }
+
+    /// Evaluates exact discrete bilinear magnitude response in dB at `freq_hz` with zero allocation.
+    pub fn magnitude_db(&self, freq_hz: f64, sample_rate: f64) -> f64 {
+        if self.g <= 0.0 || sample_rate <= 0.0 || freq_hz <= 0.0 || freq_hz >= sample_rate * 0.5 {
+            return 0.0;
+        }
+        let r = (PI * freq_hz / sample_rate).tan() / self.g;
+        let r2 = r * r;
+        let num_re = (self.m0 + self.m2) - self.m0 * r2;
+        let num_im = (self.m0 * self.k + self.m1) * r;
+        let den_re = 1.0 - r2;
+        let den_im = self.k * r;
+        let num_sq = num_re * num_re + num_im * num_im;
+        let den_sq = (den_re * den_re + den_im * den_im).max(1e-30);
+        let mag_sq = (num_sq / den_sq).max(1e-30);
+        10.0 * mag_sq.log10()
     }
 
     #[inline]
@@ -178,5 +213,35 @@ mod tests {
         let (l, r) = svf.process_sample(0.5, -0.25);
         assert!((l - 0.5).abs() < 1e-12);
         assert!((r + 0.25).abs() < 1e-12);
+        assert!((svf.magnitude_db(1000.0, 48000.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn magnitude_db_matches_peak_and_shelf_theory() {
+        let mut peak = CytomicSvf::new();
+        peak.set_params(
+            BandParams {
+                enabled: true,
+                kind: FilterKind::Peak,
+                freq_hz: 1000.0,
+                gain_db: 6.0,
+                q: 1.414,
+            },
+            48000.0,
+        );
+        assert!((peak.magnitude_db(1000.0, 48000.0) - 6.0).abs() < 1e-6);
+
+        let mut ls = CytomicSvf::new();
+        ls.set_params(
+            BandParams {
+                enabled: true,
+                kind: FilterKind::LowShelf,
+                freq_hz: 120.0,
+                gain_db: 4.5,
+                q: 0.707,
+            },
+            48000.0,
+        );
+        assert!((ls.magnitude_db(1.0, 48000.0) - 4.5).abs() < 1e-3);
     }
 }
