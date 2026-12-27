@@ -12,8 +12,12 @@ pub const PIPE_NAME: &str = r"\\.\pipe\Max5sStudioSvc";
 pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 pub const INSTALL_DIR: &str = r"C:\Program Files\Max5sStudio";
 pub const SERVICE_NAME: &str = "Max5sStudioSvc";
-pub const SHMEM_CONTROL_SDDL: &str = "D:(A;;GA;;;SY)(A;;GR;;;LS)";
-pub const SHMEM_TELEMETRY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;LS)";
+pub const SHMEM_CONTROL_NAME: &str = r"Global\Max5sStudioEqCtrl_v1";
+pub const SHMEM_TELEMETRY_NAME: &str = r"Global\Max5sStudioEqTelem_v1";
+pub const SHMEM_CONTROL_SDDL: &str =
+    "D:(A;;GA;;;SY)(A;;GR;;;LS)(A;;GR;;;S-1-15-2-1)(A;;GR;;;S-1-15-2-2)";
+pub const SHMEM_TELEMETRY_SDDL: &str =
+    "D:(A;;GA;;;SY)(A;;GRGW;;;LS)(A;;GRGW;;;S-1-15-2-1)(A;;GRGW;;;S-1-15-2-2)";
 
 #[derive(Debug, Error)]
 pub enum IpcError {
