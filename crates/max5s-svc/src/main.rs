@@ -58,8 +58,20 @@ enum Commands {
         #[arg(long)]
         console: bool,
     },
-    /// Check Intel AX210 Wi-Fi band, USB power, and AVRCP Absolute Volume hygiene
+    /// Check Intel AX210 Wi-Fi band, USB power, AVRCP, and PnP battery telemetry
     Ax210Check,
+    /// Toggle reversible AVRCP DisableAbsoluteVolume in HKLM
+    AvrcpAbsVol {
+        #[arg(long)]
+        disable: bool,
+    },
+    /// Toggle reversible Intel USB\VID_8087 EnhancedPowerManagementEnabled=0
+    Ax210Power {
+        #[arg(long)]
+        disable_sleep: bool,
+    },
+    /// Read HP208 battery percentage from PnP devnode fallback
+    Battery,
     /// Toggle reversible HFP Stereo-Lock (disable/enable Hands-Free Profile)
     HfpLock {
         #[arg(long)]
@@ -107,19 +119,69 @@ fn main() {
             out,
             dump_raw,
         } => btsnoop::run_decode_btsnoop(&path, out.as_deref(), dump_raw),
-        Commands::RunService { console } => service::run_service_main(console, &cli.journal),
+        Commands::RunService { console } => {
+            service::run_service_main(console, &cli.journal, &cli.opcodes)
+        }
         Commands::Ax210Check => {
             let report = ax210::check_ax210_hygiene();
             let link = endpoints::detect_hp208_transport()
                 .unwrap_or(max5s_proto::state::TransportLink::Disconnected);
+            let usbc_ms = overdrive::query_usbc_min_period_ms();
             println!("=== Intel AX210 & HP208 Hygiene ===");
             println!("Active HP208 Link: {link:?}");
+            println!(
+                "HP208 PnP Battery: {}",
+                report
+                    .hp208_pnp_battery_percent
+                    .map(|p| format!("{p}%"))
+                    .unwrap_or_else(|| "Unavailable (disconnected)".to_string())
+            );
+            println!(
+                "USB-C IAudioClient3 Min Period: {}",
+                usbc_ms
+                    .map(|m| format!("{m:.2} ms"))
+                    .unwrap_or_else(|| "N/A (not on usbaudio2.sys USB-C)".to_string())
+            );
             println!(
                 "AVRCP DisableAbsoluteVolume: {}",
                 report.avrcp_abs_vol_disabled
             );
-            println!("Wi-Fi Band: {}", report.wifi_band_note);
-            println!("USB Power: {}", report.usb_power_note);
+            println!(
+                "Wi-Fi Band ({:?}): {}",
+                report.wifi_band, report.wifi_band_note
+            );
+            println!(
+                "USB Sleep Disabled (VID_8087): {:?} ({} node(s)) -- {}",
+                report.usb_power_sleep_disabled, report.usb_power_nodes, report.usb_power_note
+            );
+            Ok(())
+        }
+        Commands::AvrcpAbsVol { disable } => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            ax210::set_avrcp_disable_absolute_volume(disable, &mut journal, &cli.journal).map(
+                |()| {
+                    println!(
+                        "AVRCP DisableAbsoluteVolume set to {} (journaled).",
+                        u8::from(disable)
+                    );
+                },
+            )
+        }
+        Commands::Ax210Power { disable_sleep } => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            ax210::set_ax210_usb_power_hygiene(disable_sleep, &mut journal, &cli.journal).map(
+                |()| {
+                    println!(
+                        "Intel VID_8087 USB power sleep disabled={disable_sleep} (journaled)."
+                    );
+                },
+            )
+        }
+        Commands::Battery => {
+            match ax210::query_hp208_pnp_battery_percent() {
+                Some(pct) => println!("HP208 PnP Battery: {pct}%"),
+                None => println!("HP208 PnP Battery: Unavailable (connect HP208 over Bluetooth)"),
+            }
             Ok(())
         }
         Commands::HfpLock { enable } => {
@@ -272,12 +334,19 @@ fn parse_on_off(s: &str) -> Result<bool, String> {
 #[cfg(windows)]
 fn run_bt_cmd<F>(opcodes_path: &std::path::Path, f: F) -> Result<(), String>
 where
-    F: FnOnce(&mut bt_transport::BtSession<bt_transport::RfcommTransport>) -> Result<(), String>,
+    F: FnOnce(&mut bt_transport::BtSession<bt_transport::DualBtTransport>) -> Result<(), String>,
 {
     let json = std::fs::read_to_string(opcodes_path)
         .map_err(|e| format!("failed to read {}: {e}", opcodes_path.display()))?;
     let reg = OpcodeRegistry::from_json_str(&json).map_err(|e| e.to_string())?;
-    let mut transport = bt_transport::RfcommTransport::new("HP208");
+    let mut transport = bt_transport::DualBtTransport::new("HP208");
+    if matches!(
+        endpoints::detect_hp208_transport(),
+        Ok(max5s_proto::state::TransportLink::UsbC)
+    ) {
+        transport.pause_for_usbc();
+        return Err("Bluetooth commands paused while USB-C digital audio is active".to_string());
+    }
     transport.connect()?;
     let mut session = bt_transport::BtSession::new(transport, reg, "ug1");
     f(&mut session)
