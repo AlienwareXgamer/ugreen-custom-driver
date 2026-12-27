@@ -134,9 +134,17 @@ $svcExe = Join-Path $InstallDir 'max5s-svc.exe'
 $journalFile = Join-Path $DataDir 'state_journal.json'
 $opcodesFile = Join-Path $DataDir 'hp208_opcodes.json'
 if (Test-Path -LiteralPath $svcExe) {
-    & $svcExe --journal $journalFile --opcodes $opcodesFile restore 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning ("max5s-svc restore returned exit code {0}" -f $LASTEXITCODE)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $svcExe --journal $journalFile --opcodes $opcodesFile restore 2>&1 | ForEach-Object { Write-Host ("  {0}" -f $_.ToString()) -ForegroundColor DarkGray }
+        $restoreExit = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($restoreExit -ne 0) {
+        Write-Warning ("max5s-svc restore returned exit code {0}" -f $restoreExit)
     }
 }
 

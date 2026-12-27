@@ -73,25 +73,23 @@ Report-Check -Category 'Core' -Name 'Zero Unsigned Kernel Drivers (.sys)' -Passe
 $aclInstallOk = $false
 $aclDataOk = $false
 $aclDetail = ''
-if ((Test-Path -LiteralPath $InstallDir) -and (Test-Path -LiteralPath $DataDir)) {
-    $installAccess = (Get-Acl -LiteralPath $InstallDir).Access
-    $installDeny = @($installAccess | Where-Object { $_.AccessControlType -eq 'Deny' })
-    $installSids = @($installAccess | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object {
-        try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { '' }
-    })
+$apoDllFile = Join-Path $InstallDir 'max5s_eq_apo.dll'
+$opcodesDataFile = Join-Path $DataDir 'hp208_opcodes.json'
+if ((Test-Path -LiteralPath $apoDllFile) -and (Test-Path -LiteralPath $opcodesDataFile)) {
+    $dllRules = (Get-Acl -LiteralPath $apoDllFile).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $installDeny = @($dllRules | Where-Object { $_.AccessControlType -eq 'Deny' })
+    $installSids = @($dllRules | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value })
     $needInstallSids = @('S-1-5-19', 'S-1-15-2-1', 'S-1-15-2-2')
     $missingInstallSids = @($needInstallSids | Where-Object { $_ -notin $installSids })
     $aclInstallOk = ($installDeny.Count -eq 0) -and ($missingInstallSids.Count -eq 0)
 
-    $dataAccess = (Get-Acl -LiteralPath $DataDir).Access
-    $dataDeny = @($dataAccess | Where-Object { $_.AccessControlType -eq 'Deny' })
-    $dataSids = @($dataAccess | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object {
-        try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { '' }
-    })
+    $dataRules = (Get-Acl -LiteralPath $opcodesDataFile).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $dataDeny = @($dataRules | Where-Object { $_.AccessControlType -eq 'Deny' })
+    $dataSids = @($dataRules | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value })
     $aclDataOk = ($dataDeny.Count -eq 0) -and ('S-1-5-18' -in $dataSids) -and ('S-1-5-32-544' -in $dataSids)
-    $aclDetail = ("InstallDeny={0} MissingInstallSIDs=[{1}] DataDeny={2}" -f $installDeny.Count, ($missingInstallSids -join ','), $dataDeny.Count)
+    $aclDetail = ("DllDeny={0} MissingDllSIDs=[{1}] DataFileDeny={2} DataSIDs={3}" -f $installDeny.Count, ($missingInstallSids -join ','), $dataDeny.Count, $dataSids.Count)
 } else {
-    $aclDetail = 'InstallDir or DataDir missing'
+    $aclDetail = 'max5s_eq_apo.dll or hp208_opcodes.json missing'
 }
 Report-Check -Category 'Core' -Name 'Allow-Only icacls Permissions' -Passed ($aclInstallOk -and $aclDataOk) -Detail $aclDetail
 
@@ -114,7 +112,7 @@ $pipeOk = $false
 $pipeDetail = 'Skipped (CLI/Service unavailable)'
 if ($svcRunning -and (Test-Path -LiteralPath $cliExe)) {
     for ($attempt = 1; $attempt -le 4; $attempt++) {
-        $pipeOut = (& $cliExe status --json 2>&1) -join ''
+        $pipeOut = (@(& $cliExe --json status 2>&1 | ForEach-Object { $_.ToString() })) -join ''
         if ($LASTEXITCODE -eq 0 -and $pipeOut -match '"Snapshot"') {
             $pipeOk = $true
             $pipeDetail = 'Named Pipe JSON Snapshot returned cleanly'
@@ -124,8 +122,8 @@ if ($svcRunning -and (Test-Path -LiteralPath $cliExe)) {
         Start-Sleep -Milliseconds 250
     }
 }
-$tokenGroups = [Security.Principal.WindowsIdentity]::GetCurrent().Groups | ForEach-Object { $_.Value }
-$ilLabel = if ('S-1-16-12288' -in $tokenGroups) { 'High-IL (Admin)' } elseif ('S-1-16-8192' -in $tokenGroups) { 'Medium-IL (Zero-UAC)' } else { 'Other-IL' }
+$whoamiOut = (& whoami.exe /groups 2>&1) | Out-String
+$ilLabel = if ($whoamiOut -match 'S-1-16-12288') { 'High-IL (Admin)' } elseif ($whoamiOut -match 'S-1-16-8192') { 'Medium-IL (Zero-UAC)' } else { 'Other-IL' }
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 $taskOk = ($null -ne $task) -and ($task.Principal.RunLevel.ToString() -eq 'Limited') -and ($task.Actions[0].Arguments -eq '--minimized')
 Report-Check -Category 'Core' -Name 'Named Pipe IPC & Zero-UAC Logon Task' -Passed ($pipeOk -and $taskOk) -Detail ("Caller={0}; {1}; TrayTaskLimited={2}" -f $ilLabel, $pipeDetail, $taskOk)
@@ -192,7 +190,9 @@ $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName
 $hvciRunning = ($null -ne $dg) -and ($dg.VirtualizationBasedSecurityStatus -eq 2) -and ($dg.SecurityServicesRunning -contains 2)
 Report-Check -Category 'HostPosture' -Name 'HVCI (Memory Integrity) Running' -Passed $hvciRunning -Detail $(if ($hvciRunning) { 'VBS=2, SecurityServicesRunning includes HVCI (2)' } else { 'HVCI currently off on this Windows host (enable Windows Security -> Device Security -> Core Isolation -> Memory Integrity)' })
 
-$wvProcs = @(Get-Process -Name 'msedgewebview2' -ErrorAction SilentlyContinue)
+$max5sPids = @(Get-Process -Name 'max5s-ui','max5s-svc','max5s-cli' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$allWv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction SilentlyContinue)
+$ownedWv = @($allWv | Where-Object { $_.ParentProcessId -in $max5sPids })
 $uiExe = Join-Path $InstallDir 'max5s-ui.exe'
 $hasWebViewImport = $false
 if (Test-Path -LiteralPath $uiExe) {
@@ -200,7 +200,7 @@ if (Test-Path -LiteralPath $uiExe) {
     $ascii = [System.Text.Encoding]::ASCII.GetString($uiBytes)
     $hasWebViewImport = $ascii.Contains('WebView2Loader.dll')
 }
-Report-Check -Category 'Core' -Name 'Zero WebView2 Dependency' -Passed ((-not $hasWebViewImport) -and ($wvProcs.Count -eq 0)) -Detail ("msedgewebview2_procs={0}; WebView2Loader_ref={1}" -f $wvProcs.Count, $hasWebViewImport)
+Report-Check -Category 'Core' -Name 'Zero WebView2 Dependency' -Passed ((-not $hasWebViewImport) -and ($ownedWv.Count -eq 0)) -Detail ("max5s_webview2_procs={0} (unrelated_host_webview2={1}); WebView2Loader_ref={2}" -f $ownedWv.Count, $allWv.Count, $hasWebViewImport)
 
 $cpuOk = $false
 $cpuDetail = 'Service not running'

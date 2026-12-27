@@ -182,7 +182,14 @@ if ($existingSvc) {
 
 if ((Test-Path -LiteralPath $existingSvcExe) -and (Test-Path -LiteralPath (Join-Path $DataDir 'state_journal.json'))) {
     Write-Host '  Running prior apo-unbind before upgrade...' -ForegroundColor Gray
-    & $existingSvcExe --journal (Join-Path $DataDir 'state_journal.json') apo-unbind 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $existingSvcExe --journal (Join-Path $DataDir 'state_journal.json') apo-unbind 2>&1 | ForEach-Object { Write-Host ("    {0}" -f $_.ToString()) -ForegroundColor DarkGray }
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 if ($needAudioBounce) {
@@ -200,6 +207,10 @@ Write-Host '[3/6] Deploying user-mode release binaries and config...' -Foregroun
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $InstallDir 'tools') -Force | Out-Null
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+& icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /C | Out-Null
+Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    & icacls.exe $_.FullName /reset /T /C | Out-Null
+}
 New-Item -ItemType Directory -Path (Join-Path $DataDir 'devices') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $DataDir 'presets') -Force | Out-Null
 
@@ -237,13 +248,19 @@ Get-ChildItem -Path (Join-Path $RepoRoot 'config\presets') -Filter '*.txt' -Erro
 }
 
 Write-Host '[4/6] Applying Allow-only icacls ACLs (zero Deny ACEs)...' -ForegroundColor Cyan
-& icacls.exe $InstallDir /grant:r '*S-1-5-19:(OI)(CI)RX' '*S-1-15-2-1:(OI)(CI)RX' '*S-1-15-2-2:(OI)(CI)RX' /T /C | Out-Null
+& icacls.exe $InstallDir /grant:r '*S-1-5-19:(OI)(CI)RX' '*S-1-15-2-1:(OI)(CI)RX' '*S-1-15-2-2:(OI)(CI)RX' /C | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw ("icacls on {0} failed with exit code {1}" -f $InstallDir, $LASTEXITCODE)
 }
-& icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
+Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    & icacls.exe $_.FullName /reset /T /C | Out-Null
+}
+& icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /C | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw ("icacls on {0} failed with exit code {1}" -f $DataDir, $LASTEXITCODE)
+}
+Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    & icacls.exe $_.FullName /reset /T /C | Out-Null
 }
 Write-Host '  ACLs verified on InstallDir and DataDir.' -ForegroundColor Green
 
@@ -308,8 +325,17 @@ Register-ScheduledTask -TaskName $TaskName -Action $taskAction -Trigger $taskTri
 Write-Host ("  Registered Medium-IL logon task {0} (zero UAC prompt)." -f $TaskName) -ForegroundColor Green
 
 Write-Host '  Attempting EFX sAPO binding on active HP208 endpoints...' -ForegroundColor Gray
-$bindOut = & $svcExe --journal $journalArg --opcodes $opcodesArg apo-bind --slot composite15 2>&1
-if ($LASTEXITCODE -eq 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$bindOut = @()
+try {
+    $bindOut = @(& $svcExe --journal $journalArg --opcodes $opcodesArg apo-bind --slot composite15 2>&1 | ForEach-Object { $_.ToString() })
+    $bindExit = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($bindExit -eq 0) {
     $bindOut | ForEach-Object { Write-Host ("  {0}" -f $_) -ForegroundColor Green }
 } else {
     Write-Host ("  Notice: HP208 not active for APO binding right now ({0}). Re-run 'max5s-svc apo-bind' or bind from UI once HP208 connects." -f ($bindOut -join ' ')) -ForegroundColor Yellow
