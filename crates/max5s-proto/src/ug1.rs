@@ -9,13 +9,23 @@ pub struct Ug1Frame {
 }
 
 impl Ug1Frame {
+    pub fn try_encode(&self) -> Result<Vec<u8>, ProtoError> {
+        if self.payload.len() > u8::MAX as usize {
+            return Err(ProtoError::LengthMismatch {
+                declared: self.payload.len(),
+                available: u8::MAX as usize,
+            });
+        }
+        Ok(self.encode())
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let len = self.payload.len() as u8;
-        let mut out = Vec::with_capacity(5 + self.payload.len());
+        let len = self.payload.len().min(u8::MAX as usize);
+        let mut out = Vec::with_capacity(5 + len);
         out.extend_from_slice(&UG1_HEADER);
         out.push(self.cmd);
-        out.push(len);
-        out.extend_from_slice(&self.payload);
+        out.push(len as u8);
+        out.extend_from_slice(&self.payload[..len]);
         let checksum = compute_checksum(&out[2..]);
         out.push(checksum);
         out
@@ -87,6 +97,29 @@ mod tests {
             Ug1Frame::decode(&encoded),
             Err(ProtoError::ChecksumMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn ug1_try_encode_checks_max_bounds() {
+        let max_ok = Ug1Frame {
+            cmd: 0x07,
+            payload: vec![0x42; u8::MAX as usize],
+        }
+        .try_encode()
+        .expect("255-byte payload fits UG1");
+        assert_eq!(max_ok.len(), 5 + u8::MAX as usize);
+
+        let too_large = Ug1Frame {
+            cmd: 0x07,
+            payload: vec![0x42; u8::MAX as usize + 1],
+        };
+        assert_eq!(
+            too_large.try_encode(),
+            Err(ProtoError::LengthMismatch {
+                declared: 256,
+                available: 255
+            })
+        );
     }
 
     proptest::proptest! {

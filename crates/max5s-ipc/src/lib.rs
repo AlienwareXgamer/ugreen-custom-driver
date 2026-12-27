@@ -9,9 +9,14 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Max5sStudioSvc";
-pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
-pub const SHMEM_CONTROL_SDDL: &str = "D:(A;;GA;;;SY)(A;;GR;;;LS)";
-pub const SHMEM_TELEMETRY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;LS)";
+pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+pub const INSTALL_DIR: &str = r"C:\Program Files\Max5sStudio";
+pub const SERVICE_NAME: &str = "Max5sStudioSvc";
+pub const SHMEM_CONTROL_NAME: &str = r"Global\Max5sStudioEqCtrl_v1";
+pub const SHMEM_TELEMETRY_NAME: &str = r"Global\Max5sStudioEqTelem_v1";
+pub const SHMEM_CONTROL_SDDL: &str =
+    "D:(A;;GA;;;SY)(A;;GR;;;LS)(A;;GR;;;S-1-15-2-1)(A;;GR;;;S-1-15-2-2)";
+pub const SHMEM_TELEMETRY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;LS)(A;;GRGW;;;S-1-15-2-1)(A;;GRGW;;;S-1-15-2-2)(A;;GR;;;BA)(A;;GR;;;IU)";
 
 #[derive(Debug, Error)]
 pub enum IpcError {
@@ -31,6 +36,7 @@ pub enum HeadphoneCommand {
     SetSpatialAudio(bool),
     SetVoicePrompt(VoicePromptMode),
     SetOnboardEq([i8; 8]),
+    SetButtonRemap { left_action: u8, right_action: u8 },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +121,7 @@ pub enum IpcRequest {
     SetOverdriveProfile(OverdriveProfile),
     SetAcousticDriveDb(f32),
     SetAutomationConfig(AudioAutomationConfig),
+    SetHfpStereoLock(bool),
     NotifyMatchMode(MatchModeEvent),
     RestoreDefaults,
 }
@@ -145,6 +152,10 @@ pub struct StateJournal {
     pub high_res_timer_active: bool,
     #[serde(default)]
     pub monitor_vcp_backup: Option<MonitorVcpProfile>,
+    #[serde(default)]
+    pub avrcp_abs_vol_prev: Option<u32>,
+    #[serde(default)]
+    pub ax210_power_prev: Vec<(String, Option<u32>)>,
 }
 
 impl StateJournal {
@@ -239,6 +250,8 @@ mod tests {
             mmcss_pro_audio_modified: true,
             high_res_timer_active: false,
             monitor_vcp_backup: None,
+            avrcp_abs_vol_prev: Some(0),
+            ax210_power_prev: vec![("VID_8087_TEST".to_string(), Some(1))],
         };
         journal.save_atomic(&path).expect("atomic save");
         let loaded = StateJournal::load(&path).expect("load");

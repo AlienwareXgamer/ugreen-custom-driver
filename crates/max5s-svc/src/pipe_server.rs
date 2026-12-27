@@ -1,6 +1,251 @@
-use max5s_ipc::{IpcRequest, IpcResponse, PIPE_NAME, PIPE_SDDL, ServiceSnapshot};
+use crate::etw_orchestrator::MatchModeOrchestrator;
+use crate::overdrive::OverdriveEngine;
+use max5s_ipc::{
+    AudioAutomationConfig, HeadphoneCommand, INSTALL_DIR, IpcRequest, IpcResponse, PIPE_NAME,
+    PIPE_SDDL, ServiceSnapshot, StateJournal, clamp_acoustic_drive_db,
+};
+use max5s_proto::opcodes::OpcodeRegistry;
 use max5s_proto::state::HeadphoneState;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub fn normalize_win_path(p: &Path) -> String {
+    let raw = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+/// Enforces that connecting Medium/High-IL pipe clients reside inside `C:\Program Files\Max5sStudio\`
+/// (or the service executable's own directory only when `allow_dev_sibling == true` in `--console` dev mode).
+pub fn is_allowed_client_image_path(
+    client_exe: &Path,
+    trusted_install_dir: &Path,
+    service_exe_dir: Option<&Path>,
+    allow_dev_sibling: bool,
+) -> bool {
+    let norm_client = normalize_win_path(client_exe);
+    if !norm_client.ends_with(".exe") || norm_client.contains("..") {
+        return false;
+    }
+
+    let mut trusted_prefix = normalize_win_path(trusted_install_dir);
+    if !trusted_prefix.ends_with('\\') {
+        trusted_prefix.push('\\');
+    }
+    if norm_client.starts_with(&trusted_prefix) {
+        return true;
+    }
+
+    if allow_dev_sibling && let Some(svc_dir) = service_exe_dir {
+        let mut dev_prefix = normalize_win_path(svc_dir);
+        if !dev_prefix.ends_with('\\') {
+            dev_prefix.push('\\');
+        }
+        return norm_client.starts_with(&dev_prefix);
+    }
+
+    false
+}
+
+#[allow(dead_code)]
+pub struct ServiceRuntime {
+    pub journal_path: PathBuf,
+    pub opcodes_path: PathBuf,
+    pub journal: StateJournal,
+    pub headphone: HeadphoneState,
+    pub overdrive: OverdriveEngine,
+    pub automation: AudioAutomationConfig,
+    #[cfg(windows)]
+    shmem_host: Option<crate::apo_bind::ApoShmemHost>,
+}
+
+#[allow(dead_code)]
+impl ServiceRuntime {
+    pub fn load(journal_path: &Path, opcodes_path: &Path) -> Self {
+        let journal = StateJournal::load(journal_path).unwrap_or_default();
+        Self {
+            journal_path: journal_path.to_path_buf(),
+            opcodes_path: opcodes_path.to_path_buf(),
+            journal,
+            headphone: HeadphoneState::default(),
+            overdrive: OverdriveEngine::new(),
+            automation: AudioAutomationConfig::default(),
+            #[cfg(windows)]
+            shmem_host: None,
+        }
+    }
+
+    pub fn attach_shmem_host(&mut self) {
+        #[cfg(windows)]
+        {
+            self.shmem_host = crate::apo_bind::ApoShmemHost::create().ok();
+            self.publish_shmem_control();
+        }
+    }
+
+    fn publish_shmem_control(&mut self) {
+        #[cfg(windows)]
+        if let Some(host) = self.shmem_host.as_mut() {
+            let snap = max5s_dsp::shmem::ControlSnapshot {
+                acoustic_drive_db: self.overdrive.telemetry.acoustic_drive_db as f64,
+                ..Default::default()
+            };
+            host.publish_control(&snap);
+        }
+    }
+
+    pub fn handle_request(&mut self, req: IpcRequest) -> IpcResponse {
+        match req {
+            IpcRequest::GetSnapshot => {
+                if let Ok(link) = crate::endpoints::detect_hp208_transport() {
+                    self.headphone.link = link;
+                }
+                if self.headphone.battery_percent.is_none() {
+                    self.headphone.battery_percent =
+                        crate::ax210::query_hp208_pnp_battery_percent();
+                }
+                IpcResponse::Snapshot(ServiceSnapshot {
+                    headphone: self.headphone.clone(),
+                    hfp_locked_stereo: self.journal.hfp_disabled,
+                    apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
+                })
+            }
+            IpcRequest::RestoreDefaults => match crate::ax210::restore_all(&self.journal_path) {
+                Ok(()) => {
+                    self.journal = StateJournal::load(&self.journal_path).unwrap_or_default();
+                    let _ = self.overdrive.apply_profile(
+                        max5s_ipc::OverdriveProfile::OffStock,
+                        &mut self.journal,
+                        &self.journal_path,
+                    );
+                    self.publish_shmem_control();
+                    IpcResponse::Ack(self.headphone.clone())
+                }
+                Err(e) => IpcResponse::Error(e),
+            },
+            IpcRequest::SetOverdriveProfile(prof) => {
+                match self
+                    .overdrive
+                    .apply_profile(prof, &mut self.journal, &self.journal_path)
+                {
+                    Ok(_) => {
+                        self.publish_shmem_control();
+                        IpcResponse::Ack(self.headphone.clone())
+                    }
+                    Err(e) => IpcResponse::Error(e),
+                }
+            }
+            IpcRequest::SetAcousticDriveDb(db) => {
+                let clamped = clamp_acoustic_drive_db(db);
+                self.overdrive.telemetry.acoustic_drive_db = clamped;
+                self.publish_shmem_control();
+                IpcResponse::Ack(self.headphone.clone())
+            }
+            IpcRequest::SetAutomationConfig(cfg) => {
+                self.automation = cfg;
+                IpcResponse::Ack(self.headphone.clone())
+            }
+            IpcRequest::SetHfpStereoLock(enable) => {
+                match crate::ax210::set_hfp_stereo_lock(
+                    enable,
+                    &mut self.journal,
+                    &self.journal_path,
+                ) {
+                    Ok(()) => IpcResponse::Snapshot(ServiceSnapshot {
+                        headphone: self.headphone.clone(),
+                        hfp_locked_stereo: self.journal.hfp_disabled,
+                        apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
+                    }),
+                    Err(e) => IpcResponse::Error(e),
+                }
+            }
+            IpcRequest::NotifyMatchMode(ev) => {
+                let link = crate::endpoints::detect_hp208_transport()
+                    .unwrap_or(max5s_proto::state::TransportLink::Disconnected);
+                let res = if ev.in_match {
+                    MatchModeOrchestrator::on_game_start(
+                        &ev.exe_name,
+                        link,
+                        &mut self.overdrive,
+                        &mut self.journal,
+                        &self.journal_path,
+                    )
+                } else {
+                    MatchModeOrchestrator::on_game_exit(
+                        &ev.exe_name,
+                        &mut self.overdrive,
+                        &mut self.journal,
+                        &self.journal_path,
+                    )
+                };
+                match res {
+                    Ok(_) => IpcResponse::Ack(self.headphone.clone()),
+                    Err(e) => IpcResponse::Error(e),
+                }
+            }
+            IpcRequest::SendCommand(cmd) => self.dispatch_bt_command(cmd),
+        }
+    }
+
+    #[cfg(windows)]
+    fn dispatch_bt_command(&mut self, cmd: HeadphoneCommand) -> IpcResponse {
+        let json = match std::fs::read_to_string(&self.opcodes_path) {
+            Ok(s) => s,
+            Err(e) => {
+                return IpcResponse::Error(format!(
+                    "Failed to read {}: {e}",
+                    self.opcodes_path.display()
+                ));
+            }
+        };
+        let reg = match OpcodeRegistry::from_json_str(&json) {
+            Ok(r) => r,
+            Err(e) => return IpcResponse::Error(e.to_string()),
+        };
+
+        let mut transport = crate::bt_transport::DualBtTransport::new("HP208");
+        if matches!(
+            crate::endpoints::detect_hp208_transport(),
+            Ok(max5s_proto::state::TransportLink::UsbC)
+        ) {
+            transport.pause_for_usbc();
+            return IpcResponse::Error(
+                "Bluetooth commands paused while USB-C digital audio is active".to_string(),
+            );
+        }
+
+        let mut session = crate::bt_transport::BtSession::new(transport, reg, "ug1");
+        session.state = self.headphone.clone();
+
+        let res = match cmd {
+            HeadphoneCommand::QueryStatus => session.query_status(),
+            HeadphoneCommand::SetAnc(mode) => session.set_anc(mode),
+            HeadphoneCommand::SetLdac(en) => session.set_ldac(en),
+            HeadphoneCommand::SetMultipoint(en) => session.set_multipoint(en),
+            HeadphoneCommand::SetGameMode(en) => session.set_game_mode(en),
+            HeadphoneCommand::SetSpatialAudio(en) => session.set_spatial_audio(en),
+            HeadphoneCommand::SetVoicePrompt(vp) => session.set_voice_prompt(vp),
+            HeadphoneCommand::SetOnboardEq(bands) => session.set_onboard_eq(bands),
+            HeadphoneCommand::SetButtonRemap {
+                left_action,
+                right_action,
+            } => session.set_button_remap(left_action, right_action),
+        };
+
+        match res {
+            Ok(()) => {
+                self.headphone = session.state;
+                IpcResponse::Ack(self.headphone.clone())
+            }
+            Err(e) => IpcResponse::Error(e),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn dispatch_bt_command(&mut self, _cmd: HeadphoneCommand) -> IpcResponse {
+        let _ = OpcodeRegistry::from_json_str;
+        IpcResponse::Error("Bluetooth transport is only supported on Windows 11".to_string())
+    }
+}
 
 #[cfg(windows)]
 struct ImpersonationGuard;
@@ -39,7 +284,60 @@ fn check_well_known_sid(
 }
 
 #[cfg(windows)]
-fn verify_client_admin_or_system(pipe: windows::Win32::Foundation::HANDLE) -> Result<(), String> {
+fn verify_client_image_path(
+    pipe: windows::Win32::Foundation::HANDLE,
+    allow_dev_sibling: bool,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+
+    let mut pid = 0u32;
+    // SAFETY: Queries client PID and full Win32 executable path with closed process handle.
+    let client_path = unsafe {
+        GetNamedPipeClientProcessId(pipe, &mut pid).map_err(|e| e.to_string())?;
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let qres = QueryFullProcessImageNameW(
+            hproc,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(hproc);
+        qres.map_err(|e| e.to_string())?;
+        PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))
+    };
+
+    let svc_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    if is_allowed_client_image_path(
+        &client_path,
+        Path::new(INSTALL_DIR),
+        svc_dir.as_deref(),
+        allow_dev_sibling,
+    ) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Rejected pipe client outside trusted install path: {}",
+            client_path.display()
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn verify_client_admin_or_system(
+    pipe: windows::Win32::Foundation::HANDLE,
+    allow_dev_sibling: bool,
+) -> Result<(), String> {
     use std::mem::size_of;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
@@ -50,6 +348,8 @@ fn verify_client_admin_or_system(pipe: windows::Win32::Foundation::HANDLE) -> Re
     };
     use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
     use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+    verify_client_image_path(pipe, allow_dev_sibling)?;
 
     // SAFETY: `pipe` is a connected server-side Named Pipe handle; `_guard` guarantees `RevertToSelf`.
     unsafe {
@@ -135,7 +435,23 @@ fn verify_client_admin_or_system(pipe: windows::Win32::Foundation::HANDLE) -> Re
 }
 
 #[cfg(windows)]
-pub fn run_pipe_server_once(journal_path: &Path) -> Result<(), String> {
+pub fn wake_pipe_server() {
+    let _ = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(PIPE_NAME);
+}
+
+#[cfg(not(windows))]
+pub fn wake_pipe_server() {}
+
+#[cfg(windows)]
+pub fn run_pipe_server_loop(
+    journal_path: &Path,
+    opcodes_path: &Path,
+    allow_dev_sibling: bool,
+    stop_flag: &AtomicBool,
+) -> Result<(), String> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -150,10 +466,13 @@ pub fn run_pipe_server_once(journal_path: &Path) -> Result<(), String> {
     };
     use windows::core::HSTRING;
 
+    let mut runtime = ServiceRuntime::load(journal_path, opcodes_path);
+    runtime.attach_shmem_host();
+
     let sddl_h = HSTRING::from(PIPE_SDDL);
     let mut sd = PSECURITY_DESCRIPTOR::default();
 
-    // SAFETY: Win32 SDDL conversion, Named Pipe creation, and explicit handle/SD cleanup.
+    // SAFETY: Win32 SDDL conversion, Named Pipe creation, and explicit handle/SD cleanup per loop iteration.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             &sddl_h,
@@ -186,47 +505,36 @@ pub fn run_pipe_server_once(journal_path: &Path) -> Result<(), String> {
             return Err("CreateNamedPipeW failed".to_string());
         }
 
-        let _ = ConnectNamedPipe(pipe, None);
-        let authorized = verify_client_admin_or_system(pipe);
-
-        let mut buf = [0u8; 4096];
-        let mut read = 0u32;
-        if ReadFile(pipe, Some(&mut buf), Some(&mut read), None).is_ok() && read > 0 {
-            let resp = match authorized {
-                Err(reason) => IpcResponse::Error(reason),
-                Ok(()) => {
-                    let req_str = String::from_utf8_lossy(&buf[..read as usize]);
-                    match serde_json::from_str::<IpcRequest>(&req_str) {
-                        Ok(IpcRequest::GetSnapshot) => IpcResponse::Snapshot(ServiceSnapshot {
-                            headphone: HeadphoneState::default(),
-                            hfp_locked_stereo: false,
-                            apo_bound: false,
-                        }),
-                        Ok(IpcRequest::RestoreDefaults) => {
-                            match crate::ax210::restore_all(journal_path) {
-                                Ok(()) => IpcResponse::Ack(HeadphoneState::default()),
-                                Err(e) => IpcResponse::Error(e),
-                            }
-                        }
-                        Ok(IpcRequest::SendCommand(_))
-                        | Ok(IpcRequest::SetOverdriveProfile(_))
-                        | Ok(IpcRequest::SetAcousticDriveDb(_))
-                        | Ok(IpcRequest::SetAutomationConfig(_))
-                        | Ok(IpcRequest::NotifyMatchMode(_)) => IpcResponse::Error(
-                            "Use verified HP208 opcodes to send live commands".to_string(),
-                        ),
-                        Err(e) => IpcResponse::Error(format!("Invalid IPC request: {e}")),
-                    }
-                }
-            };
-            if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
-                let mut written = 0u32;
-                let _ = WriteFile(pipe, Some(&resp_bytes), Some(&mut written), None);
-                let _ = FlushFileBuffers(pipe);
+        while !stop_flag.load(Ordering::Acquire) {
+            let _ = ConnectNamedPipe(pipe, None);
+            if stop_flag.load(Ordering::Acquire) {
+                let _ = DisconnectNamedPipe(pipe);
+                break;
             }
+
+            let mut buf = [0u8; 4096];
+            let mut read = 0u32;
+            if ReadFile(pipe, Some(&mut buf), Some(&mut read), None).is_ok() && read > 0 {
+                let authorized = verify_client_admin_or_system(pipe, allow_dev_sibling);
+                let resp = match authorized {
+                    Err(reason) => IpcResponse::Error(reason),
+                    Ok(()) => {
+                        let req_str = String::from_utf8_lossy(&buf[..read as usize]);
+                        match serde_json::from_str::<IpcRequest>(&req_str) {
+                            Ok(req) => runtime.handle_request(req),
+                            Err(e) => IpcResponse::Error(format!("Invalid IPC request: {e}")),
+                        }
+                    }
+                };
+                if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                    let mut written = 0u32;
+                    let _ = WriteFile(pipe, Some(&resp_bytes), Some(&mut written), None);
+                    let _ = FlushFileBuffers(pipe);
+                }
+            }
+            let _ = DisconnectNamedPipe(pipe);
         }
 
-        let _ = DisconnectNamedPipe(pipe);
         let _ = CloseHandle(pipe);
     }
 
@@ -234,22 +542,88 @@ pub fn run_pipe_server_once(journal_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn run_pipe_server_once(_journal_path: &Path) -> Result<(), String> {
+pub fn run_pipe_server_loop(
+    _journal_path: &Path,
+    _opcodes_path: &Path,
+    _allow_dev_sibling: bool,
+    _stop_flag: &AtomicBool,
+) -> Result<(), String> {
     Err("Named pipe server is only supported on Windows".to_string())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use max5s_ipc::{PIPE_SDDL, SHMEM_CONTROL_SDDL, SHMEM_TELEMETRY_SDDL};
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows::Win32::Security::PSECURITY_DESCRIPTOR;
-    use windows::core::HSTRING;
+    use super::*;
 
     #[test]
+    fn enforces_install_dir_and_dev_sibling_boundaries() {
+        let install = Path::new(INSTALL_DIR);
+        let dev = Path::new(r"C:\repo\target\release");
+
+        assert!(is_allowed_client_image_path(
+            Path::new(r"C:\Program Files\Max5sStudio\max5s-ui.exe"),
+            install,
+            Some(dev),
+            false
+        ));
+        assert!(!is_allowed_client_image_path(
+            Path::new(r"C:\Users\Public\evil.exe"),
+            install,
+            Some(dev),
+            true
+        ));
+        assert!(!is_allowed_client_image_path(
+            Path::new(r"C:\repo\target\release\max5s-cli.exe"),
+            install,
+            Some(dev),
+            false
+        ));
+        assert!(is_allowed_client_image_path(
+            Path::new(r"C:\repo\target\release\max5s-cli.exe"),
+            install,
+            Some(dev),
+            true
+        ));
+        assert!(!is_allowed_client_image_path(
+            Path::new(r"C:\Program Files\Max5sStudio\..\evil.exe"),
+            install,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn runtime_handles_snapshot_overdrive_and_blocks_unverified_writes() {
+        let dir = std::env::temp_dir().join("max5s_runtime_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let jpath = dir.join("state_journal.json");
+        let oppath = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/hp208_opcodes.json");
+
+        let mut rt = ServiceRuntime::load(&jpath, &oppath);
+        match rt.handle_request(IpcRequest::SetAcousticDriveDb(12.0)) {
+            IpcResponse::Ack(_) => assert_eq!(rt.overdrive.telemetry.acoustic_drive_db, 6.0),
+            other => panic!("unexpected response: {other:?}"),
+        }
+        match rt.handle_request(IpcRequest::SendCommand(HeadphoneCommand::SetLdac(true))) {
+            IpcResponse::Error(e) => {
+                assert!(e.contains("not verified") || e.contains("USB-C"));
+            }
+            other => panic!("unverified command must be blocked: {other:?}"),
+        }
+        let _ = std::fs::remove_file(&jpath);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn sddl_strings_parse_and_free_cleanly() {
+        use max5s_ipc::{SHMEM_CONTROL_SDDL, SHMEM_TELEMETRY_SDDL};
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::PSECURITY_DESCRIPTOR;
+        use windows::core::HSTRING;
+
         for sddl in [PIPE_SDDL, SHMEM_CONTROL_SDDL, SHMEM_TELEMETRY_SDDL] {
             let h = HSTRING::from(sddl);
             let mut sd = PSECURITY_DESCRIPTOR::default();

@@ -59,7 +59,23 @@ cargo build --workspace --release
 
 ---
 
+## Production Deployment & Verification (`scripts/`)
+
+```powershell
+# Atomic elevated deploy to C:\Program Files\Max5sStudio (add -DryRun to preview)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.ps1
+
+# Re-run live deployment, ACL, pipe, telemetry, security & footprint verification
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-deploy.ps1
+
+# Complete zero-residue uninstall (reverts state_journal.json and bounces AudioSrv cleanly)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
+```
+
+---
+
 ## Audits, Runbooks & Notices
+- [Daily Use & Patch Tuesday Guide](./docs/DAILY_USE_GUIDE.md)
 - [Final v5.2.0 End-to-End Sign-Off Audit](./docs/audits/v5-release-audit.md)
 - [Track B WHCP / HLK Signing & Dev VHDX Runbook](./docs/TRACK_B_WHCP_HLK_AUDIT.md)
 - [Contributing Device Profiles & AutoEQ Presets](./docs/CONTRIBUTING_DEVICES.md)

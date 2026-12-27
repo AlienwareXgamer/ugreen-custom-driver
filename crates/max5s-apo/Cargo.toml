@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 max5s-dsp = { path = "../max5s-dsp" }
+max5s-ipc = { path = "../max5s-ipc" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

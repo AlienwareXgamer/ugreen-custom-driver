@@ -1,0 +1,4 @@
+LIBRARY max5s_eq_apo
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE
