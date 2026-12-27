@@ -512,10 +512,10 @@ pub fn run_pipe_server_loop(
                 break;
             }
 
-            let authorized = verify_client_admin_or_system(pipe, allow_dev_sibling);
             let mut buf = [0u8; 4096];
             let mut read = 0u32;
             if ReadFile(pipe, Some(&mut buf), Some(&mut read), None).is_ok() && read > 0 {
+                let authorized = verify_client_admin_or_system(pipe, allow_dev_sibling);
                 let resp = match authorized {
                     Err(reason) => IpcResponse::Error(reason),
                     Ok(()) => {
