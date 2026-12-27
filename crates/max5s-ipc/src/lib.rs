@@ -131,6 +131,12 @@ pub struct ServiceSnapshot {
     pub headphone: HeadphoneState,
     pub hfp_locked_stereo: bool,
     pub apo_bound: bool,
+    #[serde(default)]
+    pub overdrive: OverdriveTelemetry,
+    #[serde(default)]
+    pub automation: AudioAutomationConfig,
+    #[serde(default)]
+    pub verified_write_opcodes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

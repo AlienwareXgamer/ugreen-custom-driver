@@ -93,22 +93,56 @@ impl ServiceRuntime {
         }
     }
 
+    fn count_verified_write_opcodes(&self) -> usize {
+        let Ok(raw) = std::fs::read_to_string(&self.opcodes_path) else {
+            return 0;
+        };
+        let Ok(reg) = OpcodeRegistry::from_json_str(&raw) else {
+            return 0;
+        };
+        reg.ug1
+            .opcodes
+            .values()
+            .chain(reg.rcsp.opcodes.values())
+            .filter(|entry| !entry.read_only && entry.verified)
+            .count()
+    }
+
+    fn build_snapshot(&mut self) -> ServiceSnapshot {
+        if let Ok(link) = crate::endpoints::detect_hp208_transport() {
+            self.headphone.link = link;
+        }
+        if matches!(
+            self.headphone.link,
+            max5s_proto::state::TransportLink::Bluetooth
+                | max5s_proto::state::TransportLink::BluetoothLeAudio
+        ) {
+            if let Some(pct) = crate::ax210::query_hp208_pnp_battery_percent() {
+                self.headphone.battery_percent = Some(pct);
+            }
+        } else {
+            self.headphone.battery_percent = None;
+        }
+        self.overdrive.telemetry.wifi_24ghz_risk =
+            crate::ax210::query_active_wifi_band().is_24ghz_risk();
+        if self.headphone.link == max5s_proto::state::TransportLink::UsbC {
+            self.overdrive.telemetry.usb_buffer_ms = crate::overdrive::query_usbc_min_period_ms();
+        } else {
+            self.overdrive.telemetry.usb_buffer_ms = None;
+        }
+        ServiceSnapshot {
+            headphone: self.headphone.clone(),
+            hfp_locked_stereo: self.journal.hfp_disabled,
+            apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
+            overdrive: self.overdrive.telemetry.clone(),
+            automation: self.automation.clone(),
+            verified_write_opcodes: self.count_verified_write_opcodes(),
+        }
+    }
+
     pub fn handle_request(&mut self, req: IpcRequest) -> IpcResponse {
         match req {
-            IpcRequest::GetSnapshot => {
-                if let Ok(link) = crate::endpoints::detect_hp208_transport() {
-                    self.headphone.link = link;
-                }
-                if self.headphone.battery_percent.is_none() {
-                    self.headphone.battery_percent =
-                        crate::ax210::query_hp208_pnp_battery_percent();
-                }
-                IpcResponse::Snapshot(ServiceSnapshot {
-                    headphone: self.headphone.clone(),
-                    hfp_locked_stereo: self.journal.hfp_disabled,
-                    apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
-                })
-            }
+            IpcRequest::GetSnapshot => IpcResponse::Snapshot(self.build_snapshot()),
             IpcRequest::RestoreDefaults => match crate::ax210::restore_all(&self.journal_path) {
                 Ok(()) => {
                     self.journal = StateJournal::load(&self.journal_path).unwrap_or_default();
@@ -150,11 +184,7 @@ impl ServiceRuntime {
                     &mut self.journal,
                     &self.journal_path,
                 ) {
-                    Ok(()) => IpcResponse::Snapshot(ServiceSnapshot {
-                        headphone: self.headphone.clone(),
-                        hfp_locked_stereo: self.journal.hfp_disabled,
-                        apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
-                    }),
+                    Ok(()) => IpcResponse::Snapshot(self.build_snapshot()),
                     Err(e) => IpcResponse::Error(e),
                 }
             }
