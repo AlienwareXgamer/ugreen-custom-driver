@@ -1,8 +1,10 @@
 {
+  "schema_version": 2,
+  "vendor": "UGREEN",
   "model": "UGREEN Studio Max5s",
   "model_id": "HP208",
   "chipset": "JieLi JL7083F",
-  "protocols": ["ug1", "rcsp"],
+  "transport_protocols": ["ug1", "rcsp"],
   "features": {
     "anc_levels": 5,
     "adaptive_anc": true,
@@ -14,6 +16,15 @@
     "spatial_audio": true,
     "voice_prompts": ["English", "Chinese", "Beep"],
     "button_remap": true
+  },
+  "opcodes": {
+    "query_status": { "cmd": "0x01", "verified": false, "read_only": true },
+    "set_anc_mode": { "cmd": "0x02", "verified": false, "read_only": false },
+    "set_ldac_enabled": { "cmd": "0x03", "verified": false, "read_only": false },
+    "set_multipoint": { "cmd": "0x04", "verified": false, "read_only": false },
+    "set_game_mode": { "cmd": "0x05", "verified": false, "read_only": false },
+    "set_spatial_audio": { "cmd": "0x06", "verified": false, "read_only": false },
+    "set_onboard_eq": { "cmd": "0x07", "verified": false, "read_only": false }
   },
   "write_verified": false
 }

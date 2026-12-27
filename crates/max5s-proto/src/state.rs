@@ -20,8 +20,18 @@ pub enum VoicePromptMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransportLink {
     Bluetooth,
+    BluetoothLeAudio,
     UsbC,
     Disconnected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndpointTransportClass {
+    ClassicA2dp,
+    LeAudioLc3,
+    UsbC,
+    HdAudio,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 pub mod opcodes;
 pub mod rcsp;
+pub mod sdk;
 pub mod state;
 pub mod ug1;
 
@@ -30,4 +31,7 @@ pub enum ProtoError {
 
     #[error("JSON parse error: {0}")]
     Json(String),
+
+    #[error("invalid device profile schema: {0}")]
+    InvalidSchema(String),
 }
