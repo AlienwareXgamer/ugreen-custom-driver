@@ -1,15 +1,10 @@
 #[cfg(windows)]
 pub fn run_bt_scan() -> Result<(), String> {
     use windows::Devices::Bluetooth::GenericAttributeProfile::GattCommunicationStatus;
-    use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
+    use windows::Devices::Bluetooth::{
+        BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
+    };
     use windows::Devices::Enumeration::DeviceInformation;
-    use windows::Win32::Media::Audio::{
-        DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
-    };
-    use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize,
-    };
 
     println!("=== Ugreen custom Driver: Read-Only Bluetooth & Audio Endpoint Scan ===");
 
@@ -31,32 +26,75 @@ pub fn run_bt_scan() -> Result<(), String> {
             let tag = if is_target { " [TARGET HP208]" } else { "" };
             println!("  - {name}{tag} ({id})");
 
-            if is_target
-                && let Ok(op) = BluetoothDevice::FromIdAsync(&info.Id().map_err(|e| e.to_string())?)
-                && let Ok(bt_dev) = op.get()
-            {
-                if let Ok(addr) = bt_dev.BluetoothAddress() {
-                    println!("      MAC: {}", format_mac(addr));
-                }
-                if let Ok(rfcomm_op) = bt_dev.GetRfcommServicesAsync()
-                    && let Ok(rfcomm_res) = rfcomm_op.get()
-                    && let Ok(services) = rfcomm_res.Services()
-                {
-                    let svc_count = services.Size().unwrap_or(0);
-                    for s in 0..svc_count {
-                        if let Ok(svc) = services.GetAt(s) {
-                            let uuid = svc
-                                .ServiceId()
-                                .and_then(|sid| sid.Uuid())
-                                .map(|g| format!("{g:?}"))
-                                .unwrap_or_else(|_| "unknown".to_string());
-                            let port = svc
-                                .ConnectionServiceName()
-                                .map(|p| p.to_string_lossy())
-                                .unwrap_or_default();
-                            println!("      RFCOMM Service: UUID={uuid} Port/Ch={port}");
+            if is_target {
+                match info.Id() {
+                    Ok(dev_id) => match BluetoothDevice::FromIdAsync(&dev_id)
+                        .and_then(|op| op.get())
+                    {
+                        Ok(bt_dev) => {
+                            let connected = bt_dev
+                                .ConnectionStatus()
+                                .map(|s| s == BluetoothConnectionStatus::Connected)
+                                .unwrap_or(false);
+                            println!(
+                                "      Status: {}",
+                                if connected {
+                                    "Connected"
+                                } else {
+                                    "Disconnected"
+                                }
+                            );
+                            if let Ok(addr) = bt_dev.BluetoothAddress() {
+                                println!("      MAC: {}", format_mac(addr));
+                            }
+                            let cache_mode = if connected {
+                                BluetoothCacheMode::Uncached
+                            } else {
+                                BluetoothCacheMode::Cached
+                            };
+                            match bt_dev
+                                .GetRfcommServicesWithCacheModeAsync(cache_mode)
+                                .and_then(|op| op.get())
+                            {
+                                Ok(rfcomm_res) => {
+                                    println!("      RFCOMM Query Error: {:?}", rfcomm_res.Error());
+                                    if let Ok(services) = rfcomm_res.Services() {
+                                        let svc_count = services.Size().unwrap_or(0);
+                                        if svc_count == 0 {
+                                            println!(
+                                                "      RFCOMM Services: 0 discovered (power on / connect HP208 over Bluetooth and re-run bt-scan)"
+                                            );
+                                        }
+                                        for s in 0..svc_count {
+                                            if let Ok(svc) = services.GetAt(s) {
+                                                let uuid = svc
+                                                    .ServiceId()
+                                                    .and_then(|sid| sid.Uuid())
+                                                    .map(|g| format!("{g:?}"))
+                                                    .unwrap_or_else(|_| "unknown".to_string());
+                                                let port = svc
+                                                    .ConnectionServiceName()
+                                                    .map(|p| p.to_string_lossy())
+                                                    .unwrap_or_default();
+                                                println!(
+                                                    "      RFCOMM Service: UUID={uuid} Port/Ch={port}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    println!("      RFCOMM lookup error: {e}");
+                                }
+                            }
                         }
-                    }
+                        Err(e) => {
+                            println!(
+                                "      Device state: offline/unreachable ({e}; power on & connect HP208 over Bluetooth and re-run bt-scan)"
+                            );
+                        }
+                    },
+                    Err(e) => println!("      DeviceInformation::Id error: {e}"),
                 }
             }
         }
@@ -80,88 +118,110 @@ pub fn run_bt_scan() -> Result<(), String> {
             let tag = if is_target { " [TARGET HP208]" } else { "" };
             println!("  - {name}{tag} ({id})");
 
-            if is_target
-                && let Ok(op) =
-                    BluetoothLEDevice::FromIdAsync(&info.Id().map_err(|e| e.to_string())?)
-                && let Ok(ble_dev) = op.get()
-            {
-                if let Ok(addr) = ble_dev.BluetoothAddress() {
-                    println!("      BLE MAC: {}", format_mac(addr));
-                }
-                if let Ok(gatt_op) = ble_dev.GetGattServicesAsync()
-                    && let Ok(gatt_res) = gatt_op.get()
-                    && gatt_res.Status() == Ok(GattCommunicationStatus::Success)
-                    && let Ok(services) = gatt_res.Services()
-                {
-                    let svc_count = services.Size().unwrap_or(0);
-                    for s in 0..svc_count {
-                        if let Ok(svc) = services.GetAt(s) {
-                            let uuid = svc
-                                .Uuid()
-                                .map(|g| format!("{g:?}"))
-                                .unwrap_or_else(|_| "unknown".to_string());
-                            println!("      GATT Service: {uuid}");
-                            if let Ok(ch_op) = svc.GetCharacteristicsAsync()
-                                && let Ok(ch_res) = ch_op.get()
-                                && ch_res.Status() == Ok(GattCommunicationStatus::Success)
-                                && let Ok(chars) = ch_res.Characteristics()
-                            {
-                                let ch_count = chars.Size().unwrap_or(0);
-                                for c in 0..ch_count {
-                                    if let Ok(ch) = chars.GetAt(c) {
-                                        let cuuid = ch
-                                            .Uuid()
-                                            .map(|g| format!("{g:?}"))
-                                            .unwrap_or_else(|_| "unknown".to_string());
-                                        let props = ch
-                                            .CharacteristicProperties()
-                                            .map(|p| format!("{p:?}"))
-                                            .unwrap_or_default();
-                                        println!("        Char: {cuuid} Props={props}");
+            if is_target {
+                match info.Id() {
+                    Ok(dev_id) => {
+                        match BluetoothLEDevice::FromIdAsync(&dev_id).and_then(|op| op.get()) {
+                            Ok(ble_dev) => {
+                                let connected = ble_dev
+                                    .ConnectionStatus()
+                                    .map(|s| s == BluetoothConnectionStatus::Connected)
+                                    .unwrap_or(false);
+                                println!(
+                                    "      BLE Status: {}",
+                                    if connected {
+                                        "Connected"
+                                    } else {
+                                        "Disconnected"
                                     }
+                                );
+                                if let Ok(addr) = ble_dev.BluetoothAddress() {
+                                    println!("      BLE MAC: {}", format_mac(addr));
+                                }
+                                let cache_mode = if connected {
+                                    BluetoothCacheMode::Uncached
+                                } else {
+                                    BluetoothCacheMode::Cached
+                                };
+                                match ble_dev
+                                    .GetGattServicesWithCacheModeAsync(cache_mode)
+                                    .and_then(|op| op.get())
+                                {
+                                    Ok(gatt_res) => {
+                                        if gatt_res.Status() == Ok(GattCommunicationStatus::Success)
+                                            && let Ok(services) = gatt_res.Services()
+                                        {
+                                            let svc_count = services.Size().unwrap_or(0);
+                                            for s in 0..svc_count {
+                                                if let Ok(svc) = services.GetAt(s) {
+                                                    let uuid = svc
+                                                        .Uuid()
+                                                        .map(|g| format!("{g:?}"))
+                                                        .unwrap_or_else(|_| "unknown".to_string());
+                                                    println!("      GATT Service: {uuid}");
+                                                    if let Ok(ch_op) = svc.GetCharacteristicsAsync()
+                                                        && let Ok(ch_res) = ch_op.get()
+                                                        && ch_res.Status()
+                                                            == Ok(GattCommunicationStatus::Success)
+                                                        && let Ok(chars) = ch_res.Characteristics()
+                                                    {
+                                                        let ch_count = chars.Size().unwrap_or(0);
+                                                        for c in 0..ch_count {
+                                                            if let Ok(ch) = chars.GetAt(c) {
+                                                                let cuuid = ch
+                                                                    .Uuid()
+                                                                    .map(|g| format!("{g:?}"))
+                                                                    .unwrap_or_else(|_| {
+                                                                        "unknown".to_string()
+                                                                    });
+                                                                let props = ch
+                                                                    .CharacteristicProperties()
+                                                                    .map(|p| format!("{p:?}"))
+                                                                    .unwrap_or_default();
+                                                                println!(
+                                                                    "        Char: {cuuid} Props={props}"
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            println!("      GATT Status: {:?}", gatt_res.Status());
+                                        }
+                                    }
+                                    Err(e) => println!("      GATT lookup error: {e}"),
                                 }
                             }
+                            Err(e) => println!("      BluetoothLEDevice::FromIdAsync error: {e}"),
                         }
                     }
+                    Err(e) => println!("      DeviceInformation::Id error: {e}"),
                 }
             }
         }
     }
 
-    // 3. Active Core Audio Render Endpoints (BTHENUM\ vs USB\)
+    // 3. Active Core Audio Render Endpoints (resolved via IDeviceTopology hardware PnP paths)
     println!("\n[3/3] Active Core Audio Render Endpoints:");
-    // SAFETY: COM objects are dropped and `PWSTR`s freed before balanced `CoUninitialize`.
-    unsafe {
-        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let res = (|| -> Result<(), String> {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .map_err(|e| e.to_string())?;
-            let collection = enumerator
-                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-                .map_err(|e| e.to_string())?;
-            let ep_count = collection.GetCount().unwrap_or(0);
-            for i in 0..ep_count {
-                if let Ok(dev) = collection.Item(i) {
-                    let id_pwstr = dev.GetId().map_err(|e| e.to_string())?;
-                    let id_str = id_pwstr.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(id_pwstr.0 as *const _));
-                    let transport = if id_str.contains("BTHENUM") {
-                        "BT"
-                    } else if id_str.contains("USB") {
-                        "USB-C"
-                    } else {
-                        "Other"
-                    };
-                    println!("  - [{transport}] ID={id_str}");
-                }
-            }
-            Ok(())
-        })();
-        if com_ok {
-            CoUninitialize();
-        }
-        res?;
+    let audio_eps = crate::endpoints::enumerate_active_render_endpoints()?;
+    for ep in audio_eps {
+        let is_target =
+            crate::endpoints::is_hp208_endpoint(&ep.friendly_name, &ep.hardware_pnp_path);
+        let tag = if is_target { " [TARGET HP208]" } else { "" };
+        let name = if ep.friendly_name.is_empty() {
+            "<Unnamed Endpoint>"
+        } else {
+            &ep.friendly_name
+        };
+        let pnp = if ep.hardware_pnp_path.is_empty() {
+            "<unknown>"
+        } else {
+            &ep.hardware_pnp_path
+        };
+        println!("  - [{:?}]{tag} {name}", ep.transport);
+        println!("      Endpoint ID: {}", ep.id);
+        println!("      Hardware PnP: {pnp}");
     }
 
     Ok(())
