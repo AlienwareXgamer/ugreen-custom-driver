@@ -133,3 +133,53 @@ fn chaos_dirty_journal_recovery_is_idempotent() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn chaos_windows_update_26h2_drift_detected_and_healed_idempotently() {
+    use crate::drift_guard::{DriftAuditInput, audit_stack_comprehensive, heal_stack};
+
+    let dir = std::env::temp_dir().join("max5s_chaos_wu_26h2");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("state_journal.json");
+
+    let mut journal = StateJournal {
+        hfp_disabled: true,
+        ..Default::default()
+    };
+
+    let drifted = DriftAuditInput {
+        os_build: 27_600,
+        apo_dll_present: true,
+        local_service_acl_ok: false,
+        fx_properties_intact: false,
+        asus_sci_reverted: true,
+        ax210_power_reset: true,
+        le_audio_stack_toggled: true,
+    };
+
+    let report = audit_stack_comprehensive(&drifted, &journal);
+    assert_eq!(report.items.len(), 6);
+    let healed1 = heal_stack(&report, &mut journal, &path).expect("first heal");
+    assert_eq!(healed1, 6);
+    assert!(!journal.hfp_disabled);
+    assert!(journal.ax210_power_tweaked);
+
+    // Post-heal clean check is idempotent
+    let clean = DriftAuditInput {
+        os_build: 27_600,
+        apo_dll_present: true,
+        local_service_acl_ok: true,
+        fx_properties_intact: true,
+        asus_sci_reverted: false,
+        ax210_power_reset: false,
+        le_audio_stack_toggled: false,
+    };
+    let post_report = audit_stack_comprehensive(&clean, &journal);
+    assert!(post_report.items.is_empty());
+    assert_eq!(
+        heal_stack(&post_report, &mut journal, &path).expect("second heal"),
+        0
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
