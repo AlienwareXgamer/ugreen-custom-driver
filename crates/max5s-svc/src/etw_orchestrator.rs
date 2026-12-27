@@ -56,6 +56,13 @@ impl MatchModeOrchestrator {
                     overdrive_profile: t.profile,
                 }))
             }
+            TransportLink::BluetoothLeAudio => Ok(Some(MatchTransition {
+                in_match: true,
+                bt_game_mode: None,
+                bt_anc_level: None,
+                apo_preset_name: "Valorant HRTF-Safe",
+                overdrive_profile: overdrive.telemetry.profile,
+            })),
             TransportLink::Disconnected => Ok(None),
         }
     }

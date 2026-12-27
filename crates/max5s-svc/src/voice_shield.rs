@@ -49,6 +49,10 @@ mod tests {
             None
         );
         assert_eq!(
+            evaluate_voice_session("Discord.exe", TransportLink::BluetoothLeAudio, false, true),
+            None
+        );
+        assert_eq!(
             evaluate_voice_session("Discord.exe", TransportLink::Bluetooth, true, false),
             Some(VoiceShieldAction::WarnNoSecondaryMic)
         );

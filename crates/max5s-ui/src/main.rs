@@ -108,8 +108,9 @@ impl eframe::App for Max5sApp {
                     });
                 ui.separator();
                 let badge = match self.state.link {
-                    TransportLink::Bluetooth if self.state.ldac_enabled => "LDAC 990 kbps",
+                    TransportLink::Bluetooth if self.state.ldac_enabled => "LDAC 990k Classic",
                     TransportLink::Bluetooth => "BT Fallback (SBC)",
+                    TransportLink::BluetoothLeAudio => "LE Audio LC3",
                     TransportLink::UsbC => "USB-C Lossless",
                     TransportLink::Disconnected => "Disconnected",
                 };
