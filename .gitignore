@@ -1,4 +1,8 @@
-/target
+target/
 *.etl
 *.log
+*.exe
+*.dll
+*.sys
+*.pdb
 state_journal.json

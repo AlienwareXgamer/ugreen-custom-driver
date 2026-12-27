@@ -9,6 +9,9 @@ members = [
     "crates/max5s-ui",
     "crates/max5s-cli",
 ]
+exclude = [
+    "crates/max5s-ldac-worker",
+]
 
 [workspace.package]
 version = "0.1.0"
