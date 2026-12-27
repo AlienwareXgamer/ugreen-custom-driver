@@ -11,14 +11,24 @@ pub struct RcspFrame {
 }
 
 impl RcspFrame {
+    pub fn try_encode(&self) -> Result<Vec<u8>, ProtoError> {
+        if self.payload.len() > u16::MAX as usize {
+            return Err(ProtoError::LengthMismatch {
+                declared: self.payload.len(),
+                available: u16::MAX as usize,
+            });
+        }
+        Ok(self.encode())
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let len = self.payload.len() as u16;
-        let mut out = Vec::with_capacity(8 + self.payload.len());
+        let len = self.payload.len().min(u16::MAX as usize);
+        let mut out = Vec::with_capacity(8 + len);
         out.extend_from_slice(&RCSP_PREFIX);
         out.push(self.flags);
         out.push(self.opcode);
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(&self.payload);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+        out.extend_from_slice(&self.payload[..len]);
         out.push(RCSP_SUFFIX);
         out
     }
@@ -86,6 +96,31 @@ mod tests {
         let last = encoded.len() - 1;
         encoded[last] = 0x00;
         assert_eq!(RcspFrame::decode(&encoded), Err(ProtoError::InvalidFraming));
+    }
+
+    #[test]
+    fn rcsp_try_encode_checks_max_bounds() {
+        let max_ok = RcspFrame {
+            flags: 0xC0,
+            opcode: 0x03,
+            payload: vec![0x11; u16::MAX as usize],
+        }
+        .try_encode()
+        .expect("65535-byte payload fits RCSP");
+        assert_eq!(max_ok.len(), 8 + u16::MAX as usize);
+
+        let too_large = RcspFrame {
+            flags: 0xC0,
+            opcode: 0x03,
+            payload: vec![0x11; u16::MAX as usize + 1],
+        };
+        assert_eq!(
+            too_large.try_encode(),
+            Err(ProtoError::LengthMismatch {
+                declared: 65536,
+                available: 65535
+            })
+        );
     }
 
     proptest::proptest! {
