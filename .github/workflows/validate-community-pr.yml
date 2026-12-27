@@ -1,0 +1,29 @@
+name: Validate Community PR
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "config/devices/**"
+      - "config/presets/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-contributions:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - run: cargo build -p max5s-cli
+      - name: Validate device profiles & AutoEQ presets
+        shell: pwsh
+        run: |
+          foreach ($dev in Get-ChildItem config/devices/ugreen_*.json) {
+            cargo run -p max5s-cli -- device validate $dev.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          foreach ($eq in Get-ChildItem config/presets/*.txt) {
+            cargo run -p max5s-cli -- eq validate $eq.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
