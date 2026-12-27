@@ -753,6 +753,7 @@ pub fn restore_all(journal_path: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     restore_recorded_registry_entries(&journal);
+    crate::apo_bind::restore_endpoint_fx_backups(&journal);
 
     journal.hfp_disabled = false;
     journal.avrcp_abs_vol_disabled = false;

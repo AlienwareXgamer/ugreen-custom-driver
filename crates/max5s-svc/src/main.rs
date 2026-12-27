@@ -89,6 +89,15 @@ enum Commands {
     Restore,
     /// Show EFX sAPO binding & audiodg.exe watchdog status
     ApoStatus,
+    /// Bind Ugreen EFX sAPO reversibly to active HP208 BT/USB-C endpoints (composite15 | split1314 | classic7)
+    ApoBind {
+        #[arg(long, default_value = "composite15")]
+        slot: String,
+        #[arg(long)]
+        tier1_testing: bool,
+    },
+    /// Unbind EFX sAPO and restore journaled endpoint FxProperties
+    ApoUnbind,
     /// Set Audio Overdrive profile (off | hires990 | gaming)
     Overdrive { profile: String },
     /// Simulate Valorant ETW Match Mode Enter/Exit orchestration
@@ -214,7 +223,7 @@ fn main() {
             let journal = StateJournal::load(&cli.journal).unwrap_or_default();
             println!("=== EFX sAPO & audiodg.exe Watchdog Status ===");
             println!(
-                "Backed up FxProperties endpoints: {}",
+                "Backed up FxProperties entries: {}",
                 journal.endpoint_fx_backups.len()
             );
             println!(
@@ -222,7 +231,34 @@ fn main() {
                 apo_bind::MAX_FAULTS_IN_WINDOW,
                 apo_bind::FAULT_WINDOW.as_secs()
             );
+            match apo_bind::read_live_apo_telemetry() {
+                Some((hb, pl, pr, clips)) => println!(
+                    "Live APO Telemetry: heartbeat={hb}, peak_l={pl:.3}, peak_r={pr:.3}, clipper_hits={clips}"
+                ),
+                None => println!(
+                    "Live APO Telemetry: shared memory offline (service / playback inactive)"
+                ),
+            }
             Ok(())
+        }
+        Commands::ApoBind {
+            slot,
+            tier1_testing,
+        } => apo_bind::ApoSlotStrategy::parse(&slot).and_then(|strat| {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            let bound =
+                apo_bind::bind_hp208_endpoints(strat, tier1_testing, &mut journal, &cli.journal)?;
+            println!("Bound Max5s EFX sAPO ({strat:?}) to: {bound:?}");
+            Ok(())
+        }),
+        Commands::ApoUnbind => {
+            let mut journal = StateJournal::load(&cli.journal).unwrap_or_default();
+            apo_bind::restore_endpoint_fx_backups(&journal);
+            journal.endpoint_fx_backups.clear();
+            journal
+                .save_atomic(&cli.journal)
+                .map_err(|e| e.to_string())
+                .map(|()| println!("Restored endpoint FxProperties from state journal."))
         }
         Commands::Overdrive { profile } => {
             let parsed = match profile.to_ascii_lowercase().as_str() {
