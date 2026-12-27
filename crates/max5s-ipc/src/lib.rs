@@ -16,8 +16,7 @@ pub const SHMEM_CONTROL_NAME: &str = r"Global\Max5sStudioEqCtrl_v1";
 pub const SHMEM_TELEMETRY_NAME: &str = r"Global\Max5sStudioEqTelem_v1";
 pub const SHMEM_CONTROL_SDDL: &str =
     "D:(A;;GA;;;SY)(A;;GR;;;LS)(A;;GR;;;S-1-15-2-1)(A;;GR;;;S-1-15-2-2)";
-pub const SHMEM_TELEMETRY_SDDL: &str =
-    "D:(A;;GA;;;SY)(A;;GRGW;;;LS)(A;;GRGW;;;S-1-15-2-1)(A;;GRGW;;;S-1-15-2-2)";
+pub const SHMEM_TELEMETRY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;LS)(A;;GRGW;;;S-1-15-2-1)(A;;GRGW;;;S-1-15-2-2)(A;;GR;;;BA)(A;;GR;;;IU)";
 
 #[derive(Debug, Error)]
 pub enum IpcError {
