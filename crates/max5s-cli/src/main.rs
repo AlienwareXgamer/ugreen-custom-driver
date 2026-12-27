@@ -1,7 +1,9 @@
 use clap::{Parser, Subcommand};
 use max5s_ipc::{IpcRequest, IpcResponse, OverdriveProfile, PIPE_NAME};
+use max5s_proto::sdk::validate_device_profile_v2;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "max5s-cli", about = "Headless CLI for Ugreen custom Driver")]
@@ -16,12 +18,75 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     Status,
-    Overdrive { profile: String },
+    Overdrive {
+        profile: String,
+    },
     Restore,
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DeviceAction {
+    /// Validate a schema_version=2 multi-vendor device profile JSON file
+    Validate { path: PathBuf },
 }
 
 fn main() {
     let cli = Cli::parse();
+
+    if let Commands::Device {
+        action: DeviceAction::Validate { path },
+    } = &cli.command
+    {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            eprintln!("Failed to read {}", path.display());
+            std::process::exit(1);
+        };
+        match validate_device_profile_v2(&raw) {
+            Ok(prof) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "valid": true,
+                            "vendor": prof.vendor,
+                            "model": prof.model,
+                            "model_id": prof.model_id,
+                            "write_verified": prof.write_verified
+                        })
+                    );
+                } else {
+                    println!(
+                        "VALID: {} {} ({}) [protocols: {:?}, write_verified: {}]",
+                        prof.vendor,
+                        prof.model,
+                        prof.model_id,
+                        prof.transport_protocols,
+                        prof.write_verified
+                    );
+                }
+                return;
+            }
+            Err(e) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "valid": false,
+                            "error": e.to_string()
+                        })
+                    );
+                } else {
+                    eprintln!("INVALID profile {}: {e}", path.display());
+                }
+                std::process::exit(1);
+            }
+        }
+    }
+
     let req = match cli.command {
         Commands::Status => IpcRequest::GetSnapshot,
         Commands::Overdrive { profile } => match profile.to_ascii_lowercase().as_str() {
@@ -34,6 +99,7 @@ fn main() {
             }
         },
         Commands::Restore => IpcRequest::RestoreDefaults,
+        Commands::Device { .. } => unreachable!(),
     };
 
     match send_ipc(&req) {
