@@ -116,6 +116,20 @@ impl ServiceRuntime {
                 self.automation = cfg;
                 IpcResponse::Ack(self.headphone.clone())
             }
+            IpcRequest::SetHfpStereoLock(enable) => {
+                match crate::ax210::set_hfp_stereo_lock(
+                    enable,
+                    &mut self.journal,
+                    &self.journal_path,
+                ) {
+                    Ok(()) => IpcResponse::Snapshot(ServiceSnapshot {
+                        headphone: self.headphone.clone(),
+                        hfp_locked_stereo: self.journal.hfp_disabled,
+                        apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
+                    }),
+                    Err(e) => IpcResponse::Error(e),
+                }
+            }
             IpcRequest::NotifyMatchMode(ev) => {
                 let link = crate::endpoints::detect_hp208_transport()
                     .unwrap_or(max5s_proto::state::TransportLink::Disconnected);
@@ -183,6 +197,10 @@ impl ServiceRuntime {
             HeadphoneCommand::SetSpatialAudio(en) => session.set_spatial_audio(en),
             HeadphoneCommand::SetVoicePrompt(vp) => session.set_voice_prompt(vp),
             HeadphoneCommand::SetOnboardEq(bands) => session.set_onboard_eq(bands),
+            HeadphoneCommand::SetButtonRemap {
+                left_action,
+                right_action,
+            } => session.set_button_remap(left_action, right_action),
         };
 
         match res {

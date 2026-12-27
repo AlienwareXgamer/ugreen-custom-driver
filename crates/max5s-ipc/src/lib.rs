@@ -37,6 +37,7 @@ pub enum HeadphoneCommand {
     SetSpatialAudio(bool),
     SetVoicePrompt(VoicePromptMode),
     SetOnboardEq([i8; 8]),
+    SetButtonRemap { left_action: u8, right_action: u8 },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +122,7 @@ pub enum IpcRequest {
     SetOverdriveProfile(OverdriveProfile),
     SetAcousticDriveDb(f32),
     SetAutomationConfig(AudioAutomationConfig),
+    SetHfpStereoLock(bool),
     NotifyMatchMode(MatchModeEvent),
     RestoreDefaults,
 }

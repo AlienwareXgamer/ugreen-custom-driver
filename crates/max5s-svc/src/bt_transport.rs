@@ -736,6 +736,18 @@ impl<T: BtTransport> BtSession<T> {
         Ok(())
     }
 
+    pub fn set_button_remap(&mut self, left_action: u8, right_action: u8) -> Result<(), String> {
+        let entry = self
+            .registry
+            .require_verified_write(&self.protocol, "set_button_remap")
+            .map_err(|e| e.to_string())?;
+        let cmd = parse_hex_u8(&entry.cmd)?;
+        let frame = self.encode_frame(cmd, &[left_action, right_action]);
+        let ack = self.transport.send_and_await_ack(&frame, 1000, 2)?;
+        self.parse_ack_and_update_state(&ack)?;
+        Ok(())
+    }
+
     pub fn parse_ack_and_update_state(&mut self, ack: &[u8]) -> Result<(), String> {
         if ack.is_empty() {
             return Err("Headphone returned empty ACK packet".to_string());
