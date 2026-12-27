@@ -1,4 +1,6 @@
 use clap::{Parser, Subcommand};
+use max5s_dsp::autoeq::parse_autoeq_txt;
+use max5s_dsp::peq::PeqEngine;
 use max5s_ipc::{IpcRequest, IpcResponse, OverdriveProfile, PIPE_NAME};
 use max5s_proto::sdk::validate_device_profile_v2;
 use std::fs::OpenOptions;
@@ -26,11 +28,21 @@ enum Commands {
         #[command(subcommand)]
         action: DeviceAction,
     },
+    Eq {
+        #[command(subcommand)]
+        action: EqAction,
+    },
 }
 
 #[derive(Subcommand)]
 enum DeviceAction {
     /// Validate a schema_version=2 multi-vendor device profile JSON file
+    Validate { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum EqAction {
+    /// Validate an AutoEQ / Equalizer APO .txt preset for finite bounds and soft-clip safety
     Validate { path: PathBuf },
 }
 
@@ -87,6 +99,58 @@ fn main() {
         }
     }
 
+    if let Commands::Eq {
+        action: EqAction::Validate { path },
+    } = &cli.command
+    {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            eprintln!("Failed to read {}", path.display());
+            std::process::exit(1);
+        };
+        let preset = parse_autoeq_txt(&raw);
+        let bounds_ok = preset.active_count > 0
+            && preset.preamp_db.is_finite()
+            && (-24.0..=24.0).contains(&preset.preamp_db)
+            && preset.bands[..preset.active_count].iter().all(|b| {
+                b.freq_hz.is_finite()
+                    && (10.0..=22_000.0).contains(&b.freq_hz)
+                    && b.q.is_finite()
+                    && (0.1..=20.0).contains(&b.q)
+                    && b.gain_db.is_finite()
+                    && (-24.0..=24.0).contains(&b.gain_db)
+            });
+        let mut engine = PeqEngine::new(48_000.0);
+        engine.set_bands(&preset.bands, Some(preset.preamp_db));
+        let mut l = [0.5_f32; 256];
+        let mut r = [-0.5_f32; 256];
+        let m = engine.process_stereo_f32_with_metrics(&mut l, &mut r);
+        let dsp_ok =
+            m.peak_l.is_finite() && m.peak_r.is_finite() && m.peak_l <= 0.99 && m.peak_r <= 0.99;
+
+        if bounds_ok && dsp_ok {
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "valid": true,
+                        "active_bands": preset.active_count,
+                        "preamp_db": preset.preamp_db
+                    })
+                );
+            } else {
+                println!(
+                    "VALID EQ preset: {} bands, Preamp {:.2} dB (peak {:.3})",
+                    preset.active_count,
+                    preset.preamp_db,
+                    m.peak_l.max(m.peak_r)
+                );
+            }
+            return;
+        }
+        eprintln!("INVALID EQ preset {}", path.display());
+        std::process::exit(1);
+    }
+
     let req = match cli.command {
         Commands::Status => IpcRequest::GetSnapshot,
         Commands::Overdrive { profile } => match profile.to_ascii_lowercase().as_str() {
@@ -99,7 +163,7 @@ fn main() {
             }
         },
         Commands::Restore => IpcRequest::RestoreDefaults,
-        Commands::Device { .. } => unreachable!(),
+        Commands::Device { .. } | Commands::Eq { .. } => unreachable!(),
     };
 
     match send_ipc(&req) {
