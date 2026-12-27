@@ -49,6 +49,9 @@ enum Commands {
         path: PathBuf,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also print raw ATT / RFCOMM payloads (automatically shown if 0 known frames match)
+        #[arg(long)]
+        dump_raw: bool,
     },
     /// Run the Windows Service (or --console for foreground testing)
     RunService {
@@ -99,7 +102,11 @@ fn main() {
     let cli = Cli::parse();
     let res = match cli.command {
         Commands::BtScan => bt_scan::run_bt_scan(),
-        Commands::DecodeBtsnoop { path, out } => btsnoop::run_decode_btsnoop(&path, out.as_deref()),
+        Commands::DecodeBtsnoop {
+            path,
+            out,
+            dump_raw,
+        } => btsnoop::run_decode_btsnoop(&path, out.as_deref(), dump_raw),
         Commands::RunService { console } => service::run_service_main(console, &cli.journal),
         Commands::Ax210Check => {
             let report = ax210::check_ax210_hygiene();
