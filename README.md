@@ -1,29 +1,66 @@
-# Ugreen custom Driver (`ugreen-max5s-studio`)
+# Ugreen custom Driver (`v5.2.0`)
 
-Windows 11–accepted LDAC Audio Controller, Automatic Bluetooth Firmware Manager, Real-Time 16-Band Parametric EQ sAPO, and Native `eframe`/`egui` Desktop Control Interface for the **UGREEN Studio Max5s (`HP208`, JieLi `JL7083F`)** over **Intel AX210 (`AX210NGW`)**.
+Windows 11–accepted **LDAC Audio Controller**, **Automatic Bidirectional Bluetooth Firmware Manager**, **Real-Time 16-Band Parametric EQ EFX sAPO**, **Safe Audio Overdrive Engine**, **Session 1 AOC 24G50Z DDC/CI Monitor Sync**, **Multi-Vendor Protocol SDK**, and **Native `eframe`/`egui` (`glow`) Desktop Console** for the **UGREEN Studio Max5s (`HP208`, JieLi `JL7083F`)** over **Intel AX210 (`AX210NGW`)**.
 
-## Windows 11 Compliance
-- **Zero unsigned `.sys` kernel drivers** (uses signed Alternative A2DP Driver `AltA2DP.sys` for LDAC transport).
-- **Secure Boot ON, HVCI (Memory Integrity) Running, `TESTSIGNING OFF`**, and full Riot Vanguard (`vgk.sys`) compatibility.
-- **User-mode EFX sAPO (`max5s_eq_apo.dll`)** with `/MANIFEST:NO`, zero-allocation `f64` Cytomic TPT SVF DSP, and `audiodg.exe` 2-fault/60s auto-restore watchdog.
+---
+
+## Architecture & Workspace Layout
+
+### Default Daily-Driver Workspace (`Cargo.toml`)
+100% pure Rust (`x86_64-pc-windows-msvc`, `+crt-static`, `panic = "abort"`, LTO):
+- `crates/max5s-proto` — `UG1` RFCOMM, JieLi `RCSP`, `UsbHidFeatureFramer` & Multi-Vendor `ProtocolFramer` SDK (`schema_version: 2`).
+- `crates/max5s-ipc` — Closed IPC schema, SDDL ACL constants, `StateJournal` atomic rollback, `PortableProfile`, and Ed25519 + SHA-256 updater verification.
+- `crates/max5s-dsp` — Zero-allocation `f64` 16-band Cytomic TPT SVF PEQ, Auto-Preamp, BS2B Crossfeed, Dynamic Loudness shelves, L/R trim, Acoustic Overdrive, piecewise `tanh` soft-clipper, NaN/Inf safety tripwire, and cache-aligned Seqlock blocks.
+- `crates/max5s-apo` — User-mode Windows 11 EFX sAPO COM DLL (`max5s_eq_apo.dll`, `/MANIFEST:NO`, static CRT, `VirtualLock` pinned state, zero RWX sections).
+- `crates/max5s-svc` — Privileged service (`max5s-svc.exe`): Classic A2DP LDAC + Windows 11 LE Audio (`LC3`/`TMAP`) + USB-C transport detection, adaptive HFP Stereo-Lock, `audiodg.exe` 2-fault/60s watchdog, Windows 11 24H2–27H2+ Drift Guard, PII-scrubbed diagnostics, WASAPI loopback calibrator, and `bt-scan` / `decode-btsnoop`.
+- `crates/max5s-ui` — Pure-Rust `eframe`/`egui` (`glow`, `0 Hz` idle repaints, zero WebView2) console + Session 1 DDC/CI monitor worker (`dxva2.dll`).
+- `crates/max5s-cli` — Headless automation CLI (`max5s-cli.exe`) over `\\.\pipe\Max5sStudioSvc`, including `device validate` and `eq validate`.
+
+### Isolated Track B Kernel Architecture *(Excluded from Default Builds)*
+- `drivers/max5s-ldac-a2dp/` — Clean-room C++20 WDK KMDF + ACX + `BthPort` L2CAP (`PSM 0x0019`) source (strictly `POOL_FLAG_NON_PAGED`).
+- `crates/max5s-ldac-worker/` — Isolated Rust + C11 Apache-2.0 Sony AOSP `libldac` encoder/ABR worker (`990 <-> 660 kbps` 3-DH5 SDU packetizer).
+
+---
+
+## Windows 11 Security & Acceptance
+- **Daily-driver builds ship ZERO `.sys` kernel drivers**, never enable `testsigning on`, and never modify `AltA2DP.sys`, `ibtusb.sys`, `BthUSB.sys`, `BthPort.sys`, or `VALORANT-Win64-Shipping.exe`.
+- Designed for full compatibility with **UEFI Secure Boot**, **HVCI (Memory Integrity)**, and **Riot Vanguard (`vgk.sys`)**. *(Note: Ensure Memory Integrity / VBS is enabled in Windows Security on hosts where it is currently off; retail Track B `.sys` distribution requires isolated Dev VHDX WDK verification, HSM EV Code Signing, and Microsoft WHCP/HLK certification.)*
+
+---
 
 ## Quick Start
+
 ```powershell
 # Build release binaries
 cargo build --workspace --release
 
-# Read-only hardware & endpoint scan
-cargo run -p max5s-svc --release -- bt-scan
+# Read-only Bluetooth (Classic + BLE) & Core Audio endpoint scan
+.\target\release\max5s-svc.exe bt-scan
 
-# Decode Android UgreenAudio btsnoop_hci.log to verify HP208 opcodes
-cargo run -p max5s-svc --release -- decode-btsnoop C:\path\to\btsnoop_hci.log
+# Decode an Android UgreenAudio btsnoop_hci.log capture to verify HP208 opcodes
+.\target\release\max5s-svc.exe decode-btsnoop C:\path\to\btsnoop_hci.log
 
-# Check Intel AX210 hygiene
-cargo run -p max5s-svc --release -- ax210-check
+# Check Intel AX210 Wi-Fi band, USB power, and AVRCP hygiene
+.\target\release\max5s-svc.exe ax210-check
 
-# Launch native desktop console
-cargo run -p max5s-ui --release
+# Verify loopback transfer accuracy (target <= +-0.05 dB)
+.\target\release\max5s-svc.exe audio-calibrate
 
-# Emergency atomic rollback of all OS/HFP/FX changes
-cargo run -p max5s-svc --release -- restore
+# Validate schema v2 device profile or AutoEQ preset
+.\target\release\max5s-cli.exe device validate config/devices/ugreen_max5s_hp208.json
+.\target\release\max5s-cli.exe eq validate config/presets/max5s_reference_flat.txt
+
+# Launch native desktop console (0 Hz idle, OpenGL)
+.\target\release\max5s-ui.exe
+
+# Emergency atomic rollback of all OS/HFP/FX/monitor changes
+.\target\release\max5s-svc.exe restore
 ```
+
+---
+
+## Audits, Runbooks & Notices
+- [Final v5.2.0 End-to-End Sign-Off Audit](./docs/audits/v5-release-audit.md)
+- [Track B WHCP / HLK Signing & Dev VHDX Runbook](./docs/TRACK_B_WHCP_HLK_AUDIT.md)
+- [Contributing Device Profiles & AutoEQ Presets](./docs/CONTRIBUTING_DEVICES.md)
+- [Third-Party Notices (Apache-2.0 Sony AOSP libldac)](./THIRD_PARTY_NOTICES.md)

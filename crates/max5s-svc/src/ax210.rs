@@ -110,7 +110,9 @@ pub fn set_hfp_stereo_lock(
                     );
                     if err != 0 {
                         let _ = BluetoothFindDeviceClose(hfind);
-                        return Err(format!("BluetoothSetServiceState failed with Win32 error {err}"));
+                        return Err(format!(
+                            "BluetoothSetServiceState failed with Win32 error {err}"
+                        ));
                     }
                     updated = true;
                 }
@@ -127,7 +129,9 @@ pub fn set_hfp_stereo_lock(
     }
 
     journal.hfp_disabled = disable_hfp;
-    journal.save_atomic(journal_path).map_err(|e| e.to_string())?;
+    journal
+        .save_atomic(journal_path)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -152,6 +156,8 @@ pub fn restore_all(journal_path: &Path) -> Result<(), String> {
     journal.mmcss_pro_audio_modified = false;
     journal.high_res_timer_active = false;
     journal.endpoint_fx_backups.clear();
-    journal.save_atomic(journal_path).map_err(|e| e.to_string())?;
+    journal
+        .save_atomic(journal_path)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

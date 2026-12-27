@@ -1,13 +1,16 @@
 use max5s_dsp::peq::PeqEngine;
 use max5s_dsp::shmem::TelemetryBlock;
+use std::ffi::c_void;
+use std::mem::size_of;
 use std::sync::atomic::Ordering;
 
 /// CLSID for Ugreen custom Driver User-Mode EFX sAPO (`{A8F5E102-7D3B-4B9E-9F11-885544332211}`).
 pub const MAX5S_EFX_APO_CLSID_STR: &str = "{A8F5E102-7D3B-4B9E-9F11-885544332211}";
 
 pub struct Max5sEfxApo {
-    pub peq: PeqEngine,
+    pub peq: Box<PeqEngine>,
     pub telemetry: TelemetryBlock,
+    pinned: bool,
 }
 
 impl Default for Max5sEfxApo {
@@ -18,9 +21,12 @@ impl Default for Max5sEfxApo {
 
 impl Max5sEfxApo {
     pub fn new(sample_rate: f64) -> Self {
+        let peq = Box::new(PeqEngine::new(sample_rate));
+        let pinned = lock_dsp_pages(&peq);
         Self {
-            peq: PeqEngine::new(sample_rate),
+            peq,
             telemetry: TelemetryBlock::default(),
+            pinned,
         }
     }
 
@@ -31,6 +37,39 @@ impl Max5sEfxApo {
         self.telemetry.heartbeat.load(Ordering::Acquire)
     }
 }
+
+impl Drop for Max5sEfxApo {
+    fn drop(&mut self) {
+        if self.pinned {
+            unlock_dsp_pages(&self.peq);
+            self.pinned = false;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn lock_dsp_pages(peq: &PeqEngine) -> bool {
+    let ptr = (peq as *const PeqEngine).cast::<c_void>();
+    // SAFETY: `peq` points to a valid heap-allocated `PeqEngine` of `size_of::<PeqEngine>()` bytes.
+    unsafe { windows::Win32::System::Memory::VirtualLock(ptr, size_of::<PeqEngine>()).is_ok() }
+}
+
+#[cfg(not(windows))]
+fn lock_dsp_pages(_peq: &PeqEngine) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn unlock_dsp_pages(peq: &PeqEngine) {
+    let ptr = (peq as *const PeqEngine).cast::<c_void>();
+    // SAFETY: Balances `VirtualLock` on the same pinned `PeqEngine` allocation before drop.
+    unsafe {
+        let _ = windows::Win32::System::Memory::VirtualUnlock(ptr, size_of::<PeqEngine>());
+    }
+}
+
+#[cfg(not(windows))]
+fn unlock_dsp_pages(_peq: &PeqEngine) {}
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
@@ -48,7 +87,7 @@ pub unsafe extern "system" fn DllGetClassObject(
     ppv: *mut *mut std::ffi::c_void,
 ) -> windows::core::HRESULT {
     if !ppv.is_null() {
-        // SAFETY: Caller provided a valid pointer; zeroing before returning CLASS_E_CLASSNOTAVAILABLE.
+        // SAFETY: Caller guaranteed `ppv` is writable when non-null.
         unsafe { *ppv = std::ptr::null_mut() };
     }
     windows::Win32::Foundation::CLASS_E_CLASSNOTAVAILABLE

@@ -1362,7 +1362,9 @@ name = "max5s-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "max5s-dsp",
  "max5s-ipc",
+ "max5s-proto",
  "serde_json",
 ]
 

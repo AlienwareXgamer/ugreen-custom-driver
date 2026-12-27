@@ -6,5 +6,7 @@ license.workspace = true
 
 [dependencies]
 max5s-ipc = { path = "../max5s-ipc" }
+max5s-proto = { path = "../max5s-proto" }
+max5s-dsp = { path = "../max5s-dsp" }
 clap.workspace = true
 serde_json.workspace = true

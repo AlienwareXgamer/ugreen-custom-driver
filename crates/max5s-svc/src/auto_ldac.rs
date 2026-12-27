@@ -37,7 +37,9 @@ impl AutoLdacStateMachine {
         session: &mut BtSession<T>,
     ) -> Result<(), String> {
         match link {
-            TransportLink::UsbC | TransportLink::Disconnected => Ok(()),
+            TransportLink::UsbC | TransportLink::BluetoothLeAudio | TransportLink::Disconnected => {
+                Ok(())
+            }
             TransportLink::Bluetooth => {
                 session.query_status()?;
                 if self.config.prefer_ldac_990 && session.state.multipoint_enabled {

@@ -16,7 +16,8 @@ pub fn verify_release_artifact(
         ));
     }
 
-    let vk = VerifyingKey::from_bytes(public_key).map_err(|e| format!("Invalid Ed25519 key: {e}"))?;
+    let vk =
+        VerifyingKey::from_bytes(public_key).map_err(|e| format!("Invalid Ed25519 key: {e}"))?;
     let sig = Signature::from_bytes(signature);
     vk.verify(manifest_bytes, &sig)
         .map_err(|e| format!("Ed25519 signature verification failed: {e}"))?;
@@ -46,50 +47,68 @@ mod tests {
         let artifact = b"ugreen-max5s-studio-release-binary";
         let mut hasher = Sha256::new();
         hasher.update(artifact);
-        let hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let manifest = format!("{hex}  max5s-svc.exe\n");
         let sig = sk.sign(manifest.as_bytes()).to_bytes();
 
         // Valid
-        verify_release_artifact(&pk, manifest.as_bytes(), &sig, artifact, &hex, (3, 0, 0), (3, 5, 0))
-            .expect("valid signed artifact");
-
-        // Tampered artifact
-        assert!(verify_release_artifact(
+        verify_release_artifact(
             &pk,
             manifest.as_bytes(),
             &sig,
-            b"tampered",
+            artifact,
             &hex,
             (3, 0, 0),
-            (3, 5, 0)
+            (3, 5, 0),
         )
-        .is_err());
+        .expect("valid signed artifact");
+
+        // Tampered artifact
+        assert!(
+            verify_release_artifact(
+                &pk,
+                manifest.as_bytes(),
+                &sig,
+                b"tampered",
+                &hex,
+                (3, 0, 0),
+                (3, 5, 0)
+            )
+            .is_err()
+        );
 
         // Wrong signature
         let mut bad_sig = sig;
         bad_sig[0] ^= 0xFF;
-        assert!(verify_release_artifact(
-            &pk,
-            manifest.as_bytes(),
-            &bad_sig,
-            artifact,
-            &hex,
-            (3, 0, 0),
-            (3, 5, 0)
-        )
-        .is_err());
+        assert!(
+            verify_release_artifact(
+                &pk,
+                manifest.as_bytes(),
+                &bad_sig,
+                artifact,
+                &hex,
+                (3, 0, 0),
+                (3, 5, 0)
+            )
+            .is_err()
+        );
 
         // Downgrade
-        assert!(verify_release_artifact(
-            &pk,
-            manifest.as_bytes(),
-            &sig,
-            artifact,
-            &hex,
-            (3, 5, 0),
-            (3, 0, 0)
-        )
-        .is_err());
+        assert!(
+            verify_release_artifact(
+                &pk,
+                manifest.as_bytes(),
+                &sig,
+                artifact,
+                &hex,
+                (3, 5, 0),
+                (3, 0, 0)
+            )
+            .is_err()
+        );
     }
 }

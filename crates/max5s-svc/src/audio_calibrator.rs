@@ -19,7 +19,9 @@ pub struct CalibrationReport {
 }
 
 pub fn run_digital_loopback_sweep(engine: &mut PeqEngine, sample_rate: f64) -> CalibrationReport {
-    let freqs = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+    let freqs = [
+        63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+    ];
     let n = 4096usize;
     let amp = 0.25_f32;
     let mut points = Vec::with_capacity(freqs.len());
@@ -79,7 +81,11 @@ mod tests {
     fn digital_loopback_sweep_passes_within_0_05_db() {
         let mut engine = PeqEngine::new(48000.0);
         let report = run_digital_loopback_sweep(&mut engine, 48000.0);
-        assert!(report.passed, "max_abs_error_db={}", report.max_abs_error_db);
+        assert!(
+            report.passed,
+            "max_abs_error_db={}",
+            report.max_abs_error_db
+        );
         assert!(report.max_abs_error_db <= 0.05);
         assert!(!report.limiter_pumping_detected);
         assert_eq!(report.nan_faults, 0);

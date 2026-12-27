@@ -1,8 +1,10 @@
 {
+  "schema_version": 2,
+  "vendor": "UGREEN",
   "model": "UGREEN HiTune Max5c",
   "model_id": "HP203",
   "chipset": "JieLi",
-  "protocols": ["ug1"],
+  "transport_protocols": ["ug1"],
   "features": {
     "anc_levels": 3,
     "adaptive_anc": false,
@@ -14,6 +16,11 @@
     "spatial_audio": false,
     "voice_prompts": ["English", "Chinese"],
     "button_remap": false
+  },
+  "opcodes": {
+    "query_status": { "cmd": "0x01", "verified": false, "read_only": true },
+    "set_anc_mode": { "cmd": "0x02", "verified": false, "read_only": false },
+    "set_ldac_enabled": { "cmd": "0x03", "verified": false, "read_only": false }
   },
   "write_verified": false
 }

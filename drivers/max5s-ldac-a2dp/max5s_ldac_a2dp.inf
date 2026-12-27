@@ -1,0 +1,49 @@
+; Universal Declarative INF for UGREEN Studio Max5s (HP208) Track B LDAC A2DP Sink
+; Binds strictly to the HP208 A2DP Sink PDO (UUID 0000110b-0000-1000-8000-00805f9b34fb)
+; Zero modification to ibtusb.sys, BthUSB.sys, or BthPort.sys.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+DriverVer   = 12/27/2026,5.0.0.1
+CatalogFile = max5s_ldac_a2dp.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64.10.0...26100
+
+[Standard.NTamd64.10.0...26100]
+%DeviceDesc% = Max5sLdac_Install, BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+max5s_ldac_a2dp.sys = 1
+
+[DestinationDirs]
+Max5sLdac_CopyFiles = 13
+
+[Max5sLdac_CopyFiles]
+max5s_ldac_a2dp.sys
+
+[Max5sLdac_Install.NTamd64]
+CopyFiles = Max5sLdac_CopyFiles
+
+[Max5sLdac_Install.NTamd64.Services]
+AddService = Max5sLdacA2dp, 0x00000002, Max5sLdac_Service_Inst
+
+[Max5sLdac_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\max5s_ldac_a2dp.sys
+
+[Strings]
+ManufacturerName = "Ugreen custom Driver (Track B)"
+DeviceDesc       = "UGREEN Studio Max5s LDAC A2DP Audio (Track B)"
+ServiceDesc      = "Max5s Track B LDAC A2DP ACX Kernel Driver"
+DiskName         = "Max5s Track B Installation Media"
