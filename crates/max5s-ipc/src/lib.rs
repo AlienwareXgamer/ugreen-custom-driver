@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Max5sStudioSvc";
-pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
+pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+pub const INSTALL_DIR: &str = r"C:\Program Files\Max5sStudio";
+pub const SERVICE_NAME: &str = "Max5sStudioSvc";
 pub const SHMEM_CONTROL_SDDL: &str = "D:(A;;GA;;;SY)(A;;GR;;;LS)";
 pub const SHMEM_TELEMETRY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;LS)";
 
@@ -145,6 +147,10 @@ pub struct StateJournal {
     pub high_res_timer_active: bool,
     #[serde(default)]
     pub monitor_vcp_backup: Option<MonitorVcpProfile>,
+    #[serde(default)]
+    pub avrcp_abs_vol_prev: Option<u32>,
+    #[serde(default)]
+    pub ax210_power_prev: Vec<(String, Option<u32>)>,
 }
 
 impl StateJournal {
@@ -239,6 +245,8 @@ mod tests {
             mmcss_pro_audio_modified: true,
             high_res_timer_active: false,
             monitor_vcp_backup: None,
+            avrcp_abs_vol_prev: Some(0),
+            ax210_power_prev: vec![("VID_8087_TEST".to_string(), Some(1))],
         };
         journal.save_atomic(&path).expect("atomic save");
         let loaded = StateJournal::load(&path).expect("load");
