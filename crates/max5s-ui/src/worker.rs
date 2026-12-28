@@ -6,6 +6,25 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn hidden_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn hidden_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(program)
+}
+
+const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE_NAME: &str = "Max5sStudioTray";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComplianceSnapshot {
     pub checked: bool,
@@ -28,6 +47,8 @@ pub enum WorkerTask {
         args: Vec<String>,
     },
     RunComplianceCheck,
+    QueryAutoStart,
+    SetAutoStart(bool),
     Shutdown,
 }
 
@@ -42,6 +63,10 @@ pub enum WorkerResult {
         output: String,
     },
     Compliance(ComplianceSnapshot),
+    AutoStartState {
+        enabled: bool,
+        status: Option<String>,
+    },
 }
 
 /// Non-blocking background worker executing Named Pipe IPC, `max5s-svc.exe` CLI tasks,
@@ -83,7 +108,7 @@ impl UiWorker {
                     }
                     WorkerTask::RunSvcCli { label, args } => {
                         let exe = dwm_tray::resolve_sibling_svc_exe();
-                        let (success, output) = match Command::new(&exe).args(&args).output() {
+                        let (success, output) = match hidden_cmd(&exe).args(&args).output() {
                             Ok(out) => {
                                 let stdout = String::from_utf8_lossy(&out.stdout);
                                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -106,6 +131,26 @@ impl UiWorker {
                     WorkerTask::RunComplianceCheck => {
                         let comp = collect_compliance_snapshot();
                         let _ = res_tx.send(WorkerResult::Compliance(comp));
+                        if let Some(ref c) = ctx {
+                            c.request_repaint();
+                        }
+                    }
+                    WorkerTask::QueryAutoStart => {
+                        let enabled = query_auto_start_enabled();
+                        let _ = res_tx.send(WorkerResult::AutoStartState {
+                            enabled,
+                            status: None,
+                        });
+                        if let Some(ref c) = ctx {
+                            c.request_repaint();
+                        }
+                    }
+                    WorkerTask::SetAutoStart(enable) => {
+                        let (enabled, msg) = apply_auto_start(enable);
+                        let _ = res_tx.send(WorkerResult::AutoStartState {
+                            enabled,
+                            status: Some(msg),
+                        });
                         if let Some(ref c) = ctx {
                             c.request_repaint();
                         }
@@ -142,6 +187,14 @@ impl UiWorker {
 
     pub fn run_compliance_check(&self) {
         let _ = self.tx.send(WorkerTask::RunComplianceCheck);
+    }
+
+    pub fn query_auto_start(&self) {
+        let _ = self.tx.send(WorkerTask::QueryAutoStart);
+    }
+
+    pub fn set_auto_start(&self, enable: bool) {
+        let _ = self.tx.send(WorkerTask::SetAutoStart(enable));
     }
 
     pub fn poll_results(&self) -> Vec<WorkerResult> {
@@ -225,8 +278,87 @@ fn collect_compliance_snapshot() -> ComplianceSnapshot {
 }
 
 #[cfg(windows)]
+fn query_auto_start_enabled() -> bool {
+    let hkcu = hidden_cmd("reg.exe")
+        .args(["query", RUN_REG_KEY, "/v", RUN_VALUE_NAME])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if hkcu {
+        return true;
+    }
+    hidden_cmd("schtasks.exe")
+        .args(["/Query", "/TN", RUN_VALUE_NAME, "/FO", "LIST"])
+        .output()
+        .is_ok_and(|o| {
+            o.status.success()
+                && !String::from_utf8_lossy(&o.stdout)
+                    .to_ascii_uppercase()
+                    .contains("DISABLED")
+        })
+}
+
+#[cfg(not(windows))]
+fn query_auto_start_enabled() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn apply_auto_start(enable: bool) -> (bool, String) {
+    if enable {
+        let exe = std::env::current_exe()
+            .ok()
+            .unwrap_or_else(|| Path::new(INSTALL_DIR).join("max5s-ui.exe"));
+        let cmd_val = format!("\"{}\" --minimized", exe.display());
+        let ok = hidden_cmd("reg.exe")
+            .args([
+                "add",
+                RUN_REG_KEY,
+                "/v",
+                RUN_VALUE_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd_val,
+                "/f",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            (true, "Auto-start enabled (HKCU Run, minimized)".to_string())
+        } else {
+            (
+                query_auto_start_enabled(),
+                "Failed to enable HKCU Run auto-start".to_string(),
+            )
+        }
+    } else {
+        let _ = hidden_cmd("reg.exe")
+            .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
+            .output();
+        let _ = hidden_cmd("schtasks.exe")
+            .args(["/Change", "/TN", RUN_VALUE_NAME, "/DISABLE"])
+            .output();
+        let still_on = query_auto_start_enabled();
+        if !still_on {
+            (false, "Auto-start disabled cleanly".to_string())
+        } else {
+            (
+                true,
+                "Disabled HKCU Run; run elevated to disable Max5sStudioTray scheduled task"
+                    .to_string(),
+            )
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_auto_start(enable: bool) -> (bool, String) {
+    (enable, "Auto-start is Windows-only".to_string())
+}
+
+#[cfg(windows)]
 fn query_reg_dword_bool(key: &str, value_name: &str) -> Option<bool> {
-    let out = Command::new("reg.exe")
+    let out = hidden_cmd("reg.exe")
         .args(["query", key, "/v", value_name])
         .output()
         .ok()?;
@@ -244,7 +376,7 @@ fn query_reg_dword_bool(_key: &str, _value_name: &str) -> Option<bool> {
 
 #[cfg(windows)]
 fn query_testsigning_on() -> Option<bool> {
-    let out = Command::new("reg.exe")
+    let out = hidden_cmd("reg.exe")
         .args([
             "query",
             r"HKLM\SYSTEM\CurrentControlSet\Control",
@@ -271,7 +403,7 @@ fn query_testsigning_on() -> Option<bool> {
 
 #[cfg(windows)]
 fn query_vanguard_status() -> String {
-    let Ok(out) = Command::new("sc.exe").args(["query", "vgk"]).output() else {
+    let Ok(out) = hidden_cmd("sc.exe").args(["query", "vgk"]).output() else {
         return "Query Unavailable".to_string();
     };
     let text = format!(

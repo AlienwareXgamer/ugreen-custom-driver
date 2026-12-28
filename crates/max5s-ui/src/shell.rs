@@ -54,6 +54,7 @@ impl AppRoute {
 pub struct ShellSettings {
     pub ui_zoom: f32,
     pub mica_alt: bool,
+    pub auto_start: bool,
     pub start_minimized: bool,
     pub manual_sidebar_collapsed: Option<bool>,
     pub settings_open: bool,
@@ -67,6 +68,7 @@ impl Default for ShellSettings {
         Self {
             ui_zoom: 1.0,
             mica_alt: false,
+            auto_start: false,
             start_minimized: false,
             manual_sidebar_collapsed: None,
             settings_open: false,
@@ -87,6 +89,7 @@ pub enum ShellAction {
     ToggleSidebarCollapse,
     SetZoom(f32),
     SetMicaAlt(bool),
+    SetAutoStart(bool),
 }
 
 pub fn link_pill_summary(state: &HeadphoneState) -> (&'static str, Color32) {
@@ -598,6 +601,19 @@ pub fn paint_top_bar(
                         );
                         if settings.mica_alt != prev_mica {
                             actions.push(ShellAction::SetMicaAlt(settings.mica_alt));
+                        }
+                        ui.add_space(6.0);
+                        let prev_auto = settings.auto_start;
+                        let _ = pill_toggle(
+                            ui,
+                            Id::new("set_auto_start"),
+                            &mut settings.auto_start,
+                            "Auto-Start with Windows",
+                            StudioTheme::EMERALD,
+                            spec.font_scale,
+                        );
+                        if settings.auto_start != prev_auto {
+                            actions.push(ShellAction::SetAutoStart(settings.auto_start));
                         }
                         ui.add_space(6.0);
                         let _ = pill_toggle(

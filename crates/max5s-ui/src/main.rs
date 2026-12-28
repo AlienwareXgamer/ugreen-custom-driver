@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio_studio;
 mod ddc_monitor;
 mod diagnostics_view;
@@ -75,6 +77,7 @@ impl Max5sApp {
         let worker = UiWorker::spawn(ctx.clone());
         worker.send_ipc("Startup Sync", IpcRequest::GetSnapshot, false);
         worker.run_compliance_check();
+        worker.query_auto_start();
 
         let vcp_registry = VcpCodeRegistry::load_default();
         let display_state = DisplayState {
@@ -242,6 +245,13 @@ impl Max5sApp {
                         "Attestation",
                         "Refreshed Win11 Secure Boot / HVCI / Vanguard status",
                     );
+                }
+                WorkerResult::AutoStartState { enabled, status } => {
+                    self.settings.auto_start = enabled;
+                    if let Some(msg) = status {
+                        self.log.push(LogSeverity::Ack, "Auto-Start", msg.clone());
+                        self.toasts.push(LogSeverity::Ack, "Auto-Start", msg);
+                    }
                 }
             }
         }
@@ -470,6 +480,10 @@ impl Max5sApp {
                         "Mica Alt unavailable; using Solid Obsidian fallback".to_string()
                     },
                 );
+            }
+            ShellAction::SetAutoStart(enable) => {
+                self.settings.auto_start = enable;
+                self.worker.set_auto_start(enable);
             }
         }
     }
