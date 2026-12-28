@@ -1,3 +1,4 @@
+use max5s_dsp::bs2b::Bs2bPreset;
 use max5s_dsp::peq::{PeqEngine, compute_auto_preamp_db};
 use max5s_dsp::svf::{BandParams, FilterKind};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -46,6 +47,9 @@ fn peq_process_performs_zero_heap_allocations() {
         gain_db: -2.5,
         q: 1.41,
     };
+    peq.set_bs2b(Bs2bPreset::ChuMoy700Hz60dB);
+    peq.set_dynamic_loudness(true, 4.5, 2.0);
+    peq.set_channel_trim_db(1.5, -1.5);
     peq.set_bands(&bands, None);
     peq.set_acoustic_drive_db(3.0);
 

@@ -311,3 +311,63 @@ pub fn resolve_verify_ldac_script() -> PathBuf {
     }
     PathBuf::from("tools/verify-ldac-etw.ps1")
 }
+
+/// Resolves `state_journal.json` preferring the service deployment folder when present.
+pub fn resolve_journal_path() -> PathBuf {
+    let prog_data = Path::new(r"C:\ProgramData\Max5sStudio\state_journal.json");
+    if prog_data.is_file() {
+        return prog_data.to_path_buf();
+    }
+    PathBuf::from("state_journal.json")
+}
+
+/// Resolves `aoc_24g50z_vcp.json` across ProgramData, Program Files, repo CWD, and exe ancestors.
+pub fn resolve_aoc_vcp_config_path() -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from(r"C:\ProgramData\Max5sStudio\devices\aoc_24g50z_vcp.json"),
+        PathBuf::from(r"C:\Program Files\Max5sStudio\config\devices\aoc_24g50z_vcp.json"),
+        PathBuf::from("config/devices/aoc_24g50z_vcp.json"),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                let p = dir
+                    .join("config")
+                    .join("devices")
+                    .join("aoc_24g50z_vcp.json");
+                if p.is_file() {
+                    return Some(p);
+                }
+                cur = dir.parent().map(Path::to_path_buf);
+            } else {
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Resolves default user-writable output path for sanitized diagnostics exports.
+pub fn resolve_diagnostics_export_path() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local)
+            .join("Max5sStudio")
+            .join("exports")
+            .join("max5s_diagnostics_sanitized.json");
+    }
+    std::env::temp_dir().join("max5s_diagnostics_sanitized.json")
+}
+
+/// Resolves user-writable directory for `.tufprofile.json` exports.
+pub fn resolve_profiles_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local).join("Max5sStudio").join("profiles");
+    }
+    std::env::temp_dir().join("max5s_profiles")
+}

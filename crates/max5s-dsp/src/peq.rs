@@ -1,3 +1,4 @@
+use crate::bs2b::{Bs2bCrossfeed, Bs2bPreset};
 use crate::svf::{BandParams, CytomicSvf, FilterKind};
 
 pub const MAX_BANDS: usize = 16;
@@ -59,11 +60,22 @@ pub fn compute_auto_preamp_db(params: &[BandParams; MAX_BANDS], sample_rate: f64
 pub struct PeqEngine {
     bands: [CytomicSvf; MAX_BANDS],
     params: [BandParams; MAX_BANDS],
+    loudness_low_shelf: CytomicSvf,
+    loudness_high_shelf: CytomicSvf,
+    loudness_enabled: bool,
+    loudness_low_db: f64,
+    loudness_high_db: f64,
+    bs2b: Bs2bCrossfeed,
     overdrive_shelf: CytomicSvf,
     sample_rate: f64,
     preamp_linear: f64,
     acoustic_drive_db: f64,
     acoustic_drive_linear: f64,
+    trim_l_target: f64,
+    trim_r_target: f64,
+    trim_l_current: f64,
+    trim_r_current: f64,
+    trim_alpha: f64,
 }
 
 impl Default for PeqEngine {
@@ -74,14 +86,94 @@ impl Default for PeqEngine {
 
 impl PeqEngine {
     pub fn new(sample_rate: f64) -> Self {
+        let fs = sample_rate.max(8_000.0);
         Self {
             bands: [CytomicSvf::new(); MAX_BANDS],
             params: [BandParams::default(); MAX_BANDS],
+            loudness_low_shelf: CytomicSvf::new(),
+            loudness_high_shelf: CytomicSvf::new(),
+            loudness_enabled: false,
+            loudness_low_db: 0.0,
+            loudness_high_db: 0.0,
+            bs2b: Bs2bCrossfeed::new(fs),
             overdrive_shelf: CytomicSvf::new(),
-            sample_rate,
+            sample_rate: fs,
             preamp_linear: 1.0,
             acoustic_drive_db: 0.0,
             acoustic_drive_linear: 1.0,
+            trim_l_target: 1.0,
+            trim_r_target: 1.0,
+            trim_l_current: 1.0,
+            trim_r_current: 1.0,
+            trim_alpha: 1.0 - (-1.0 / (0.015 * fs)).exp(),
+        }
+    }
+
+    pub fn set_bs2b(&mut self, preset: Bs2bPreset) {
+        self.bs2b.set_preset(preset);
+    }
+
+    pub fn set_dynamic_loudness(&mut self, enabled: bool, low_db: f64, high_db: f64) {
+        self.loudness_enabled = enabled;
+        self.loudness_low_db = if low_db.is_finite() {
+            low_db.clamp(0.0, 9.0)
+        } else {
+            0.0
+        };
+        self.loudness_high_db = if high_db.is_finite() {
+            high_db.clamp(0.0, 3.5)
+        } else {
+            0.0
+        };
+        self.update_loudness_shelves();
+    }
+
+    pub fn set_channel_trim_db(&mut self, trim_l_db: f64, trim_r_db: f64) {
+        let cl = if trim_l_db.is_finite() {
+            trim_l_db.clamp(-6.0, 6.0)
+        } else {
+            0.0
+        };
+        let cr = if trim_r_db.is_finite() {
+            trim_r_db.clamp(-6.0, 6.0)
+        } else {
+            0.0
+        };
+        self.trim_l_target = 10.0_f64.powf(cl / 20.0);
+        self.trim_r_target = 10.0_f64.powf(cr / 20.0);
+    }
+
+    fn update_loudness_shelves(&mut self) {
+        if self.loudness_enabled && self.loudness_low_db > 0.01 {
+            self.loudness_low_shelf.set_params(
+                BandParams {
+                    enabled: true,
+                    kind: FilterKind::LowShelf,
+                    freq_hz: 85.0,
+                    gain_db: self.loudness_low_db,
+                    q: 0.65,
+                },
+                self.sample_rate,
+            );
+        } else {
+            self.loudness_low_shelf
+                .set_params(BandParams::default(), self.sample_rate);
+        }
+
+        if self.loudness_enabled && self.loudness_high_db > 0.01 {
+            self.loudness_high_shelf.set_params(
+                BandParams {
+                    enabled: true,
+                    kind: FilterKind::HighShelf,
+                    freq_hz: 10_000.0,
+                    gain_db: self.loudness_high_db,
+                    q: 0.70,
+                },
+                self.sample_rate,
+            );
+        } else {
+            self.loudness_high_shelf
+                .set_params(BandParams::default(), self.sample_rate);
         }
     }
 
@@ -121,10 +213,14 @@ impl PeqEngine {
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
-        self.sample_rate = sample_rate;
+        let fs = sample_rate.max(8_000.0);
+        self.sample_rate = fs;
+        self.trim_alpha = 1.0 - (-1.0 / (0.015 * fs)).exp();
         for (svf, p) in self.bands.iter_mut().zip(self.params.iter()) {
-            svf.set_params(*p, sample_rate);
+            svf.set_params(*p, fs);
         }
+        self.bs2b.set_sample_rate(fs);
+        self.update_loudness_shelves();
         self.update_overdrive_shelf();
     }
 
@@ -133,8 +229,13 @@ impl PeqEngine {
         for (svf, p) in self.bands.iter_mut().zip(self.params.iter()) {
             svf.set_params(*p, self.sample_rate);
         }
-        let preamp_db =
-            manual_preamp_db.unwrap_or_else(|| compute_auto_preamp_db(params, self.sample_rate));
+        let auto_db = compute_auto_preamp_db(params, self.sample_rate);
+        let loudness_headroom = if self.loudness_enabled {
+            self.loudness_low_db.max(self.loudness_high_db)
+        } else {
+            0.0
+        };
+        let preamp_db = manual_preamp_db.unwrap_or(auto_db - loudness_headroom);
         self.preamp_linear = 10.0_f64.powf(preamp_db / 20.0);
     }
 
@@ -142,6 +243,9 @@ impl PeqEngine {
         for svf in &mut self.bands {
             svf.reset();
         }
+        self.loudness_low_shelf.reset();
+        self.loudness_high_shelf.reset();
+        self.bs2b.reset();
         self.overdrive_shelf.reset();
     }
 
@@ -277,6 +381,17 @@ impl PeqEngine {
         for svf in &mut self.bands {
             (l, r) = svf.process_sample(l, r);
         }
+        if self.loudness_enabled {
+            (l, r) = self.loudness_low_shelf.process_sample(l, r);
+            (l, r) = self.loudness_high_shelf.process_sample(l, r);
+        }
+        (l, r) = self.bs2b.process_sample(l, r);
+
+        self.trim_l_current += (self.trim_l_target - self.trim_l_current) * self.trim_alpha;
+        self.trim_r_current += (self.trim_r_target - self.trim_r_current) * self.trim_alpha;
+        l *= self.trim_l_current;
+        r *= self.trim_r_current;
+
         (l, r) = self.overdrive_shelf.process_sample(l, r);
 
         if l.abs() > SOFT_CLIP_THRESHOLD {
@@ -373,5 +488,20 @@ mod tests {
         let m_nan = peq.process_interleaved_f32(&mut buf, 8);
         assert_eq!(m_nan.peak_l, 0.0);
         assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn loudness_bs2b_and_trim_stay_finite_and_bounded() {
+        let mut peq = PeqEngine::new(48_000.0);
+        peq.set_bs2b(Bs2bPreset::ChuMoy700Hz60dB);
+        peq.set_dynamic_loudness(true, 6.0, 2.5);
+        peq.set_channel_trim_db(2.0, -2.0);
+        peq.set_bands(&[BandParams::default(); MAX_BANDS], None);
+
+        let mut l = vec![0.6_f32; 512];
+        let mut r = vec![0.3_f32; 512];
+        let m = peq.process_stereo_f32_with_metrics(&mut l, &mut r);
+        assert!(m.peak_l.is_finite() && m.peak_r.is_finite());
+        assert!(m.peak_l <= 0.99 && m.peak_r <= 0.99);
     }
 }

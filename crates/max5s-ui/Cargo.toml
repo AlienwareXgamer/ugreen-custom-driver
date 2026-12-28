@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui-phosphor = "0.9"
+raw-window-handle = "0.6"
 max5s-proto = { path = "../max5s-proto" }
 max5s-ipc = { path = "../max5s-ipc" }
 max5s-dsp = { path = "../max5s-dsp" }

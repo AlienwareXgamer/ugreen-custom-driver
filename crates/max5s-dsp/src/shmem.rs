@@ -2,7 +2,7 @@ use crate::peq::MAX_BANDS;
 use crate::svf::BandParams;
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 
-pub const SHMEM_LAYOUT_VERSION: u32 = 2;
+pub const SHMEM_LAYOUT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlSnapshot {
@@ -10,6 +10,12 @@ pub struct ControlSnapshot {
     pub preamp_db: f64,
     pub acoustic_drive_db: f64,
     pub bands: [BandParams; MAX_BANDS],
+    pub bs2b_preset: u8,
+    pub loudness_enabled: bool,
+    pub loudness_low_db: f64,
+    pub loudness_high_db: f64,
+    pub trim_l_db: f64,
+    pub trim_r_db: f64,
 }
 
 impl Default for ControlSnapshot {
@@ -19,6 +25,12 @@ impl Default for ControlSnapshot {
             preamp_db: 0.0,
             acoustic_drive_db: 0.0,
             bands: [BandParams::default(); MAX_BANDS],
+            bs2b_preset: 0,
+            loudness_enabled: false,
+            loudness_low_db: 0.0,
+            loudness_high_db: 0.0,
+            trim_l_db: 0.0,
+            trim_r_db: 0.0,
         }
     }
 }
@@ -29,8 +41,14 @@ pub struct ControlBlock {
     pub seq: AtomicU64,
     pub version: u32,
     pub enabled: bool,
+    pub bs2b_preset: u8,
+    pub loudness_enabled: bool,
     pub preamp_db: f64,
     pub acoustic_drive_db: f64,
+    pub loudness_low_db: f64,
+    pub loudness_high_db: f64,
+    pub trim_l_db: f64,
+    pub trim_r_db: f64,
     pub bands: [BandParams; MAX_BANDS],
 }
 
@@ -40,8 +58,14 @@ impl Default for ControlBlock {
             seq: AtomicU64::new(0),
             version: SHMEM_LAYOUT_VERSION,
             enabled: true,
+            bs2b_preset: 0,
+            loudness_enabled: false,
             preamp_db: 0.0,
             acoustic_drive_db: 0.0,
+            loudness_low_db: 0.0,
+            loudness_high_db: 0.0,
+            trim_l_db: 0.0,
+            trim_r_db: 0.0,
             bands: [BandParams::default(); MAX_BANDS],
         }
     }
@@ -57,8 +81,14 @@ impl ControlBlock {
 
         self.version = SHMEM_LAYOUT_VERSION;
         self.enabled = snap.enabled;
+        self.bs2b_preset = snap.bs2b_preset;
+        self.loudness_enabled = snap.loudness_enabled;
         self.preamp_db = snap.preamp_db;
         self.acoustic_drive_db = snap.acoustic_drive_db;
+        self.loudness_low_db = snap.loudness_low_db;
+        self.loudness_high_db = snap.loudness_high_db;
+        self.trim_l_db = snap.trim_l_db;
+        self.trim_r_db = snap.trim_r_db;
         self.bands = snap.bands;
 
         fence(Ordering::SeqCst);
@@ -74,12 +104,30 @@ impl ControlBlock {
             }
             fence(Ordering::Acquire);
             // SAFETY: Plain read within `self`'s initialized shared struct; torn reads rejected when `s1 != s2`.
-            let (version, enabled, preamp_db, acoustic_drive_db, bands) = unsafe {
+            let (
+                version,
+                enabled,
+                bs2b_preset,
+                loudness_enabled,
+                preamp_db,
+                acoustic_drive_db,
+                loudness_low_db,
+                loudness_high_db,
+                trim_l_db,
+                trim_r_db,
+                bands,
+            ) = unsafe {
                 (
                     std::ptr::read_volatile(&self.version),
                     std::ptr::read_volatile(&self.enabled),
+                    std::ptr::read_volatile(&self.bs2b_preset),
+                    std::ptr::read_volatile(&self.loudness_enabled),
                     std::ptr::read_volatile(&self.preamp_db),
                     std::ptr::read_volatile(&self.acoustic_drive_db),
+                    std::ptr::read_volatile(&self.loudness_low_db),
+                    std::ptr::read_volatile(&self.loudness_high_db),
+                    std::ptr::read_volatile(&self.trim_l_db),
+                    std::ptr::read_volatile(&self.trim_r_db),
                     std::ptr::read_volatile(&self.bands),
                 )
             };
@@ -93,6 +141,12 @@ impl ControlBlock {
                         preamp_db,
                         acoustic_drive_db,
                         bands,
+                        bs2b_preset,
+                        loudness_enabled,
+                        loudness_low_db,
+                        loudness_high_db,
+                        trim_l_db,
+                        trim_r_db,
                     },
                 ));
             }

@@ -1,741 +1,825 @@
+mod audio_studio;
 mod ddc_monitor;
+mod diagnostics_view;
+mod display_view;
 mod dwm_tray;
+mod hero_visuals;
+mod home;
 mod ipc_client;
 mod layout;
+mod overlays;
+mod shell;
+mod theme;
+mod tuf_v6;
+mod win11_chrome;
+mod worker;
 
+use audio_studio::{AudioStudioAction, AudioStudioContext, AudioStudioState, paint_audio_studio};
+use ddc_monitor::{DdcCommand, DdcEvent, DdcMonitorWorker, VcpCodeRegistry};
+use diagnostics_view::{
+    DiagnosticsAction, DiagnosticsContext, DiagnosticsState, paint_diagnostics_view,
+    parse_drift_health_output,
+};
+use display_view::{DisplayAction, DisplayState, paint_display_view};
 use eframe::egui;
-use layout::{
-    ObsidianPalette, ResponsiveSpec, obsidian_visuals, paint_bode_peq_canvas, paint_clipped_card,
-    paint_peak_meter, split_columns, split_rows,
-};
+use home::{HomeAction, HomeContext, HomeTextCache, paint_home_cockpit};
+use layout::ResponsiveSpec;
 use max5s_dsp::autoeq::parse_autoeq_txt;
-use max5s_dsp::peq::{MAX_BANDS, compute_auto_preamp_db};
-use max5s_dsp::presets::CompareSlot;
-use max5s_dsp::svf::{BandParams, FilterKind};
+use max5s_ipc::profile_io::PortableProfile;
 use max5s_ipc::{
-    AudioAutomationConfig, HeadphoneCommand, IpcRequest, IpcResponse, OverdriveProfile,
-    OverdriveTelemetry,
+    AudioAutomationConfig, IpcRequest, IpcResponse, OverdriveProfile, OverdriveTelemetry,
 };
-use max5s_proto::state::{
-    AncMode, HeadphoneState, ONBOARD_EQ_BANDS_HZ, TransportLink, VoicePromptMode,
+use max5s_proto::state::HeadphoneState;
+use overlays::{
+    ActivityLog, LogSeverity, RollbackDecision, ToastStack, paint_activity_log_drawer,
+    paint_rollback_modal, paint_toast_stack,
 };
+use shell::{AppRoute, ShellAction, ShellSettings, paint_footer, paint_sidebar, paint_top_bar};
 use std::process::Command;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Control,
-    EqStudio,
-    Diagnostics,
-}
-
-const BUTTON_ACTIONS: &[(u8, &str)] = &[
-    (0, "Play / Pause"),
-    (1, "Next Track"),
-    (2, "Previous Track"),
-    (3, "Cycle ANC Mode"),
-    (4, "Voice Assistant"),
-    (5, "Toggle Game Mode"),
-];
+use theme::{ModeAccent, StudioTheme, font_eyebrow};
+use worker::{UiWorker, WorkerResult};
 
 struct Max5sApp {
-    tab: Tab,
+    route: AppRoute,
+    audio_studio: AudioStudioState,
+    display_state: DisplayState,
+    diagnostics_state: DiagnosticsState,
     state: HeadphoneState,
     hfp_locked_stereo: bool,
     apo_bound: bool,
-    status_line: String,
-    peq_bands: [BandParams; MAX_BANDS],
-    selected_band: usize,
-    onboard_draft_db: [i8; 8],
-    autoeq_paste: String,
+    verified_write_opcodes: usize,
+    service_online: bool,
     apo_heartbeat: u64,
+    telemetry_rev: u64,
+    home_cache: HomeTextCache,
     overdrive: OverdriveTelemetry,
     automation: AudioAutomationConfig,
-    compare_slot: CompareSlot,
-    device_profile: String,
-    button_left_action: u8,
-    button_right_action: u8,
     diag_output: String,
+    peak_history: [f32; 32],
+    peak_history_len: usize,
     dwm_applied: bool,
     minimized_to_tray: bool,
+    settings: ShellSettings,
+    log: ActivityLog,
+    toasts: ToastStack,
+    log_drawer_open: bool,
+    rollback_modal_open: bool,
+    last_font_scale: f32,
+    worker: UiWorker,
+    ddc_worker: DdcMonitorWorker,
     _tray_guard: dwm_tray::TrayIconGuard,
 }
 
 impl Max5sApp {
-    fn new(start_minimized: bool) -> Self {
+    fn new(start_minimized: bool, ctx: Option<egui::Context>) -> Self {
+        let worker = UiWorker::spawn(ctx.clone());
+        worker.send_ipc("Startup Sync", IpcRequest::GetSnapshot, false);
+        worker.run_compliance_check();
+
+        let vcp_registry = VcpCodeRegistry::load_default();
+        let display_state = DisplayState {
+            vcp_registry: vcp_registry.clone(),
+            ..Default::default()
+        };
+        let ddc_worker = DdcMonitorWorker::spawn(ctx, vcp_registry);
+        ddc_worker.send(DdcCommand::Probe);
+
+        let mut log = ActivityLog::default();
+        log.push(
+            LogSeverity::Info,
+            "Console",
+            "Initialized TUF Obsidian Minimal · Studio Edition (0 Hz idle, glow iGPU)",
+        );
+
         Self {
-            tab: Tab::Control,
+            route: AppRoute::Home,
+            audio_studio: AudioStudioState::default(),
+            display_state,
+            diagnostics_state: DiagnosticsState::default(),
             state: HeadphoneState::default(),
             hfp_locked_stereo: false,
             apo_bound: false,
-            status_line: "Ready (0 Hz idle)".to_string(),
-            peq_bands: [BandParams::default(); MAX_BANDS],
-            selected_band: 0,
-            onboard_draft_db: [0; 8],
-            autoeq_paste: String::new(),
+            verified_write_opcodes: 0,
+            service_online: false,
             apo_heartbeat: 0,
+            telemetry_rev: 1,
+            home_cache: HomeTextCache::default(),
             overdrive: OverdriveTelemetry::default(),
             automation: AudioAutomationConfig::default(),
-            compare_slot: CompareSlot::ProfileA,
-            device_profile: "UGREEN Studio Max5s (HP208)".to_string(),
-            button_left_action: 3,
-            button_right_action: 0,
             diag_output: String::new(),
+            peak_history: [0.0; 32],
+            peak_history_len: 0,
             dwm_applied: false,
             minimized_to_tray: start_minimized,
+            settings: ShellSettings {
+                start_minimized,
+                ..Default::default()
+            },
+            log,
+            toasts: ToastStack::default(),
+            log_drawer_open: false,
+            rollback_modal_open: false,
+            last_font_scale: 1.0,
+            worker,
+            ddc_worker,
             _tray_guard: dwm_tray::TrayIconGuard::spawn(),
         }
     }
 
-    fn send_req(&mut self, req: IpcRequest) {
-        match ipc_client::send_ipc_request(&req) {
-            Ok(IpcResponse::Ack(new_state)) => {
-                self.onboard_draft_db = new_state.onboard_eq.bands_db;
-                self.state = new_state;
-                self.status_line = "ACK confirmed by HP208 / Service".to_string();
-            }
-            Ok(IpcResponse::Error(e)) => {
-                self.status_line = format!("Service rejected: {e}");
-            }
-            Ok(IpcResponse::Snapshot(snap)) => {
-                self.onboard_draft_db = snap.headphone.onboard_eq.bands_db;
-                self.state = snap.headphone;
-                self.hfp_locked_stereo = snap.hfp_locked_stereo;
-                self.apo_bound = snap.apo_bound;
-            }
-            Err(e) => {
-                self.status_line = e;
-            }
+    fn push_peak_sample(&mut self, sample: f32) {
+        let val = if sample.is_finite() {
+            sample.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if self.peak_history_len < self.peak_history.len() {
+            self.peak_history[self.peak_history_len] = val;
+            self.peak_history_len += 1;
+        } else {
+            self.peak_history.rotate_left(1);
+            self.peak_history[self.peak_history.len() - 1] = val;
         }
     }
 
-    fn dispatch_cmd(&mut self, cmd: HeadphoneCommand) {
-        self.send_req(IpcRequest::SendCommand(cmd));
+    fn send_req(&self, label: &str, req: IpcRequest, refresh_after_ack: bool) {
+        self.worker.send_ipc(label, req, refresh_after_ack);
     }
 
-    fn run_svc_tool(&mut self, args: &[&str], label: &str) {
-        let exe = dwm_tray::resolve_sibling_svc_exe();
-        match Command::new(&exe).args(args).output() {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                self.diag_output = format!("{stdout}{stderr}").trim().to_string();
-                if out.status.success() {
-                    self.status_line = format!("{label} completed cleanly");
-                } else {
-                    self.status_line =
-                        format!("{label} exited with status {:?}", out.status.code());
+    fn process_worker_results(&mut self) {
+        for item in self.worker.poll_results() {
+            match item {
+                WorkerResult::Ipc { label, result } => match result {
+                    Ok(IpcResponse::Snapshot(snap)) => {
+                        self.service_online = true;
+                        self.audio_studio.onboard_draft_db = snap.headphone.onboard_eq.bands_db;
+                        self.audio_studio.drive_draft_db = snap.overdrive.acoustic_drive_db;
+                        self.audio_studio.sync_from_host_eq(&snap.host_eq);
+                        self.state = snap.headphone;
+                        self.hfp_locked_stereo = snap.hfp_locked_stereo;
+                        self.apo_bound = snap.apo_bound;
+                        self.overdrive = snap.overdrive;
+                        self.automation = snap.automation;
+                        self.verified_write_opcodes = snap.verified_write_opcodes;
+                        self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
+                        if label != "State Sync" {
+                            self.log.push(
+                                LogSeverity::Ack,
+                                label,
+                                format!(
+                                    "Link={:?} | APO Bound={} | Verified Writes={}",
+                                    self.state.link, self.apo_bound, self.verified_write_opcodes
+                                ),
+                            );
+                        }
+                    }
+                    Ok(IpcResponse::Ack(new_state)) => {
+                        self.service_online = true;
+                        self.audio_studio.onboard_draft_db = new_state.onboard_eq.bands_db;
+                        self.state = new_state;
+                        self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
+                        self.log.push(
+                            LogSeverity::Ack,
+                            label.clone(),
+                            "Confirmed by Max5sStudioSvc",
+                        );
+                        self.toasts.push(
+                            LogSeverity::Ack,
+                            label,
+                            "Applied and confirmed by service",
+                        );
+                    }
+                    Ok(IpcResponse::Error(err)) => {
+                        self.service_online = true;
+                        let sev = if err.contains("not verified") {
+                            LogSeverity::Warn
+                        } else {
+                            LogSeverity::Error
+                        };
+                        self.log.push(sev, label.clone(), err.clone());
+                        let summary = if err.contains("not verified") {
+                            "Write-locked until Android btsnoop_hci.log verification"
+                        } else {
+                            &err
+                        };
+                        self.toasts.push(sev, label, summary);
+                    }
+                    Err(err) => {
+                        self.service_online = false;
+                        self.log
+                            .push(LogSeverity::Error, label.clone(), err.clone());
+                        self.toasts.push(LogSeverity::Error, label, err);
+                    }
+                },
+                WorkerResult::CliOutput {
+                    label,
+                    success,
+                    output,
+                } => {
+                    if label.contains("Calibration") {
+                        self.audio_studio.parse_calibration_output(&output);
+                    }
+                    if label == "Drift Health Check" || label == "Heal Stack" {
+                        self.diagnostics_state.drift = parse_drift_health_output(&output);
+                    }
+                    self.diag_output = output;
+                    let sev = if success {
+                        LogSeverity::Ack
+                    } else {
+                        LogSeverity::Warn
+                    };
+                    let detail = if success {
+                        "Completed cleanly"
+                    } else {
+                        "Completed with non-zero exit code (see output)"
+                    };
+                    self.log.push(sev, label.clone(), detail);
+                    self.toasts.push(sev, label, detail);
+                }
+                WorkerResult::Compliance(comp) => {
+                    self.diagnostics_state.compliance = comp;
+                    self.log.push(
+                        LogSeverity::Ack,
+                        "Attestation",
+                        "Refreshed Win11 Secure Boot / HVCI / Vanguard status",
+                    );
                 }
             }
-            Err(e) => {
-                self.status_line = format!("Failed to run {}: {e}", exe.display());
+        }
+
+        for ddc_ev in self.ddc_worker.poll_events() {
+            match ddc_ev {
+                DdcEvent::Snapshot(snap) => {
+                    let msg = snap.short_home_summary();
+                    self.display_state.sync_from_snapshot(snap);
+                    self.log.push(LogSeverity::Ack, "DDC/CI Probe", msg);
+                }
+                DdcEvent::WriteComplete { label, result } => match result {
+                    Ok(()) => {
+                        let msg = format!("{label}: Applied via Session-1 I2C");
+                        self.display_state.last_status = msg.clone();
+                        self.log.push(LogSeverity::Ack, label, msg);
+                    }
+                    Err(err) => {
+                        self.display_state.last_status = err.clone();
+                        self.log.push(LogSeverity::Warn, label.clone(), err.clone());
+                        self.toasts.push(LogSeverity::Warn, label, err);
+                    }
+                },
             }
         }
+    }
+
+    fn apply_portable_profile(&mut self, prof: &PortableProfile) {
+        self.send_req(
+            "Import Overdrive",
+            IpcRequest::SetOverdriveProfile(prof.overdrive),
+            false,
+        );
+        self.send_req(
+            "Import Drive",
+            IpcRequest::SetAcousticDriveDb(prof.acoustic_drive_db),
+            true,
+        );
+        self.display_state.brightness_draft = prof.monitor_brightness as f32;
+        self.display_state.contrast_draft = prof.monitor_contrast as f32;
+        self.ddc_worker
+            .send(DdcCommand::SetBrightnessImmediate(prof.monitor_brightness));
+        self.ddc_worker
+            .send(DdcCommand::SetContrastImmediate(prof.monitor_contrast));
+        let msg = format!(
+            "Applied '{}' ({:?}, {:+.1} dB, Display {}%/{}%)",
+            prof.name,
+            prof.overdrive,
+            prof.acoustic_drive_db,
+            prof.monitor_brightness,
+            prof.monitor_contrast
+        );
+        self.log
+            .push(LogSeverity::Ack, "Profile Import", msg.clone());
+        self.toasts.push(LogSeverity::Ack, "Profile Applied", msg);
+    }
+
+    fn dispatch_display_actions(&mut self, actions: Vec<DisplayAction>) {
+        for act in actions {
+            match act {
+                DisplayAction::ProbeMonitors => self.ddc_worker.send(DdcCommand::Probe),
+                DisplayAction::SetBrightnessDebounced(v) => {
+                    self.ddc_worker.send(DdcCommand::SetBrightnessDebounced(v));
+                }
+                DisplayAction::SetContrastDebounced(v) => {
+                    self.ddc_worker.send(DdcCommand::SetContrastDebounced(v));
+                }
+                DisplayAction::SetColorPreset(v) => {
+                    self.ddc_worker.send(DdcCommand::SetColorPreset(v));
+                }
+                DisplayAction::SetDisplayMode(v) => {
+                    self.ddc_worker.send(DdcCommand::SetDisplayMode(v));
+                }
+                DisplayAction::ApplyMatchProfile(prof) => {
+                    self.ddc_worker.send(DdcCommand::ApplyProfile(prof));
+                }
+            }
+        }
+    }
+
+    fn dispatch_diagnostics_actions(&mut self, actions: Vec<DiagnosticsAction>) {
+        for act in actions {
+            match act {
+                DiagnosticsAction::RunHealthCheck => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    self.worker.run_svc_cli_owned(
+                        "Drift Health Check",
+                        vec!["--journal".into(), j, "health-check".into()],
+                    );
+                }
+                DiagnosticsAction::HealStack => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    self.worker.run_svc_cli_owned(
+                        "Heal Stack",
+                        vec!["--journal".into(), j, "heal".into()],
+                    );
+                }
+                DiagnosticsAction::ExportSanitizedDiagnostics => {
+                    let out_path = dwm_tray::resolve_diagnostics_export_path();
+                    if let Some(parent) = out_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    let out_str = out_path.to_string_lossy().into_owned();
+                    self.diagnostics_state.last_export_path = out_str.clone();
+                    self.worker.run_svc_cli_owned(
+                        "Export Diagnostics",
+                        vec![
+                            "--journal".into(),
+                            j,
+                            "export-diagnostics".into(),
+                            "--out".into(),
+                            out_str,
+                        ],
+                    );
+                }
+                DiagnosticsAction::ExportPortableProfile(prof) => {
+                    let dir = dwm_tray::resolve_profiles_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let safe_stem: String = prof
+                        .name
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let file_path = dir.join(format!("{safe_stem}.tufprofile.json"));
+                    match serde_json::to_string_pretty(&prof)
+                        .map_err(|e| e.to_string())
+                        .and_then(|json| {
+                            std::fs::write(&file_path, json).map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => {
+                            let msg = format!("Exported {}", file_path.display());
+                            self.diagnostics_state.profile_feedback = msg.clone();
+                            self.log
+                                .push(LogSeverity::Ack, "Profile Export", msg.clone());
+                            self.toasts.push(LogSeverity::Ack, "Profile Exported", msg);
+                        }
+                        Err(e) => {
+                            self.diagnostics_state.profile_feedback = format!("Export failed: {e}");
+                            self.log.push(LogSeverity::Error, "Profile Export", e);
+                        }
+                    }
+                }
+                DiagnosticsAction::ImportPortableProfile(prof) => {
+                    self.apply_portable_profile(&prof);
+                }
+                DiagnosticsAction::RunComplianceCheck => self.worker.run_compliance_check(),
+                DiagnosticsAction::SetHfpStereoLock(en) => {
+                    self.send_req("HFP Stereo Lock", IpcRequest::SetHfpStereoLock(en), false);
+                }
+                DiagnosticsAction::RunAx210Check => {
+                    self.worker
+                        .run_svc_cli("AX210 Radio Check", &["ax210-check"]);
+                }
+                DiagnosticsAction::RunApoStatus => {
+                    self.worker.run_svc_cli("APO Status", &["apo-status"]);
+                }
+                DiagnosticsAction::RunAdminCli { label, args } => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    let mut full_args = vec!["--journal".to_string(), j];
+                    full_args.extend(args.iter().map(|s| (*s).to_string()));
+                    self.worker.run_svc_cli_owned(label, full_args);
+                }
+                DiagnosticsAction::OpenRollbackModal => self.rollback_modal_open = true,
+            }
+        }
+    }
+
+    fn handle_shell_action(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &mut eframe::Frame,
+        spec: ResponsiveSpec,
+        action: ShellAction,
+    ) {
+        match action {
+            ShellAction::Navigate(r) => {
+                self.route = r;
+                self.settings.settings_open = false;
+                self.settings.transport_popover_open = false;
+            }
+            ShellAction::RefreshSnapshot => {
+                self.send_req("Refresh", IpcRequest::GetSnapshot, false);
+            }
+            ShellAction::OpenRollbackModal => {
+                self.rollback_modal_open = true;
+            }
+            ShellAction::ToggleLogDrawer => {
+                self.log_drawer_open = !self.log_drawer_open;
+            }
+            ShellAction::MinimizeToTray => {
+                self.minimized_to_tray = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            ShellAction::ToggleSidebarCollapse => {
+                self.settings.manual_sidebar_collapsed = Some(!spec.sidebar_collapsed);
+            }
+            ShellAction::SetZoom(z) => {
+                let clamped = z.clamp(0.85, 1.30);
+                self.settings.ui_zoom = clamped;
+                ctx.set_zoom_factor(clamped);
+            }
+            ShellAction::SetMicaAlt(mica) => {
+                self.settings.mica_alt = mica;
+                let ok = win11_chrome::apply_win11_chrome(frame, mica);
+                self.log.push(
+                    LogSeverity::Info,
+                    "Win11 Chrome",
+                    if ok {
+                        format!("Backdrop updated (Mica Alt={mica})")
+                    } else {
+                        "Mica Alt unavailable; using Solid Obsidian fallback".to_string()
+                    },
+                );
+            }
+        }
+    }
+
+    fn active_mode_accent(&self) -> egui::Color32 {
+        match self.overdrive.profile {
+            OverdriveProfile::OffStock => ModeAccent::Balanced.color(),
+            OverdriveProfile::HiRes990k => ModeAccent::HiResLdac.color(),
+            OverdriveProfile::LowLatencyGaming => ModeAccent::GamingOverdrive.color(),
+        }
+    }
+
+    fn launch_wpr_ldac(&mut self) {
+        let script = dwm_tray::resolve_verify_ldac_script();
+        let _ = Command::new("powershell")
+            .args([
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script.to_string_lossy(),
+                "-DownloadWprp",
+            ])
+            .spawn();
+        self.log.push(
+            LogSeverity::Info,
+            "WPR LDAC",
+            format!("Launched {}", script.display()),
+        );
     }
 }
 
 impl eframe::App for Max5sApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.dwm_applied {
-            self.dwm_applied = dwm_tray::apply_win11_obsidian_chrome();
+            self.dwm_applied = win11_chrome::apply_win11_chrome(frame, self.settings.mica_alt)
+                || dwm_tray::apply_win11_obsidian_chrome();
         }
 
+        self.process_worker_results();
+
         let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if is_minimized != self.minimized_to_tray && is_minimized {
+        if is_minimized && !self.minimized_to_tray {
             self.minimized_to_tray = true;
         } else if !is_minimized && self.minimized_to_tray {
             self.minimized_to_tray = false;
         }
 
-        // Only poll shared telemetry on user-driven UI frames when visible (0 Hz when idle/tray).
+        let mut hovering_file = false;
         if !self.minimized_to_tray {
             if let Some((hb, pl, pr, clips)) = dwm_tray::read_live_apo_telemetry() {
-                self.apo_heartbeat = hb;
-                self.overdrive.peak_l_dbfs = if pl > 1e-5 { 20.0 * pl.log10() } else { -96.0 };
-                self.overdrive.peak_r_dbfs = if pr > 1e-5 { 20.0 * pr.log10() } else { -96.0 };
-                self.overdrive.clipper_hits = clips;
+                let next_peak_l = if pl > 1e-5 { 20.0 * pl.log10() } else { -96.0 };
+                let next_peak_r = if pr > 1e-5 { 20.0 * pr.log10() } else { -96.0 };
+                if self.apo_heartbeat != hb
+                    || (self.overdrive.peak_l_dbfs - next_peak_l).abs() > 0.05
+                    || (self.overdrive.peak_r_dbfs - next_peak_r).abs() > 0.05
+                    || self.overdrive.clipper_hits != clips
+                {
+                    self.apo_heartbeat = hb;
+                    self.overdrive.peak_l_dbfs = next_peak_l;
+                    self.overdrive.peak_r_dbfs = next_peak_r;
+                    self.overdrive.clipper_hits = clips;
+                    self.push_peak_sample(pl.max(pr));
+                    self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
+                }
             }
 
-            // Drag-and-drop AutoEQ .txt file ingestion
+            hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             for file in dropped {
                 if let Some(path) = file.path
                     && let Ok(text) = std::fs::read_to_string(&path)
                 {
-                    let parsed = parse_autoeq_txt(&text);
-                    self.peq_bands = parsed.bands;
-                    self.autoeq_paste = text;
-                    self.status_line = format!(
-                        "Loaded {} ({} bands, Preamp {:.1} dB)",
-                        path.display(),
-                        parsed.active_count,
-                        parsed.preamp_db
-                    );
-                }
-            }
-        }
-
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(ObsidianPalette::AMBER, "///");
-                ui.heading("Ugreen custom Driver");
-                ui.separator();
-                egui::ComboBox::from_id_salt("device_profile")
-                    .selected_text(&self.device_profile)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.device_profile,
-                            "UGREEN Studio Max5s (HP208)".to_string(),
-                            "UGREEN Studio Max5s (HP208)",
-                        );
-                        ui.selectable_value(
-                            &mut self.device_profile,
-                            "UGREEN HiTune Max5c (HP203)".to_string(),
-                            "UGREEN HiTune Max5c (HP203)",
-                        );
-                    });
-                ui.separator();
-                let (badge, badge_col) = match self.state.link {
-                    TransportLink::Bluetooth if self.state.ldac_enabled => {
-                        ("LDAC 990k Classic", ObsidianPalette::EMERALD)
-                    }
-                    TransportLink::Bluetooth => ("BT Fallback (SBC)", ObsidianPalette::AMBER),
-                    TransportLink::BluetoothLeAudio => {
-                        ("LE Audio LC3", ObsidianPalette::AMBER_SOFT)
-                    }
-                    TransportLink::UsbC => ("USB-C Lossless", ObsidianPalette::EMERALD),
-                    TransportLink::Disconnected => ("Disconnected", ObsidianPalette::MUTED),
-                };
-                ui.colored_label(badge_col, badge);
-                if let Some(bat) = self.state.battery_percent {
-                    ui.label(
-                        egui::RichText::new(format!("Battery: {bat}%"))
-                            .font(egui::FontId::monospace(13.0)),
-                    );
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("To Tray").clicked() {
-                        self.minimized_to_tray = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                    if ui.button("Refresh").clicked() {
-                        self.send_req(IpcRequest::GetSnapshot);
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Control, "Headphone Control");
-                ui.selectable_value(&mut self.tab, Tab::EqStudio, "Unified EQ Studio");
-                ui.selectable_value(&mut self.tab, Tab::Diagnostics, "AX210 & Diagnostics");
-            });
-        });
-
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(ObsidianPalette::MUTED, &self.status_line);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(
-                        ObsidianPalette::MUTED,
-                        "0 Hz Idle | glow iGPU | Secure Boot + Vanguard Safe",
-                    );
-                });
-            });
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let bounds = ui.available_rect_before_wrap();
-            let spec = ResponsiveSpec::for_width(bounds.width());
-            let inner = bounds.shrink(spec.outer_pad);
-            match self.tab {
-                Tab::Control => self.ui_control(ui, inner, spec),
-                Tab::EqStudio => self.ui_eq_studio(ui, inner, spec),
-                Tab::Diagnostics => self.ui_diagnostics(ui, inner, spec),
-            }
-        });
-    }
-}
-
-impl Max5sApp {
-    fn ui_control(&mut self, ui: &mut egui::Ui, area: egui::Rect, spec: ResponsiveSpec) {
-        let panels = if spec.two_col {
-            split_columns(area, &[0.45, 0.55], spec.gap)
-        } else {
-            split_rows(area, &[0.44, 0.56], spec.gap)
-        };
-        if panels.len() < 2 {
-            return;
-        }
-
-        let overdrive_rect = panels[0];
-        let firmware_rect = panels[1];
-
-        let is_usbc = self.state.link == TransportLink::UsbC;
-
-        let mut next_prof = None;
-        let mut next_drive = None;
-        paint_clipped_card(ui, overdrive_rect, "AUDIO OVERDRIVE DECK", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, prof) in [
-                    ("Off / Stock", OverdriveProfile::OffStock),
-                    ("Hi-Res 990k", OverdriveProfile::HiRes990k),
-                    ("Low-Latency Gaming", OverdriveProfile::LowLatencyGaming),
-                ] {
-                    if ui
-                        .selectable_label(self.overdrive.profile == prof, label)
-                        .clicked()
+                    if path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".tufprofile.json"))
                     {
-                        next_prof = Some(prof);
+                        match PortableProfile::from_json_sanitized(&text) {
+                            Ok(prof) => {
+                                self.diagnostics_state.profile_name = prof.name.clone();
+                                self.diagnostics_state.profile_json_buf = text;
+                                self.apply_portable_profile(&prof);
+                            }
+                            Err(err) => {
+                                self.log
+                                    .push(LogSeverity::Warn, "Profile Import", err.clone());
+                                self.toasts
+                                    .push(LogSeverity::Warn, "Invalid Profile JSON", err);
+                            }
+                        }
+                    } else {
+                        let parsed = parse_autoeq_txt(&text);
+                        *self.audio_studio.active_bands_mut() = parsed.bands;
+                        self.audio_studio.active_preset_name = "Custom AutoEQ".to_string();
+                        self.audio_studio.autoeq_paste = text;
+                        let msg = format!(
+                            "Loaded {} ({} bands, Preamp {:.1} dB)",
+                            path.display(),
+                            parsed.active_count,
+                            parsed.preamp_db
+                        );
+                        self.send_req(
+                            "Apply AutoEQ",
+                            IpcRequest::ApplyHostEq(Box::new(
+                                self.audio_studio.to_host_eq_config(),
+                            )),
+                            true,
+                        );
+                        self.log
+                            .push(LogSeverity::Ack, "AutoEQ Import", msg.clone());
+                        self.toasts.push(LogSeverity::Ack, "AutoEQ Imported", msg);
                     }
                 }
-            });
-            ui.add_space(6.0);
-            let rf_pill = if self.overdrive.wifi_24ghz_risk {
-                "2.4 GHz Risk"
-            } else {
-                "3-DH5 Clean"
-            };
-            let buf_pill = match self.overdrive.usb_buffer_ms {
-                Some(ms) => format!("USB-C: {ms:.2} ms"),
-                None => "USB-C: Fixed 10 ms".to_string(),
-            };
-            let hr_pill = if self.overdrive.headroom_6db_unlocked {
-                "+6 dB Unlocked"
-            } else {
-                "Stock Headroom"
-            };
-            ui.label(
-                egui::RichText::new(format!(
-                    "[{rf_pill}]  [{buf_pill}]  [{hr_pill}]  [Clips: {}]",
-                    self.overdrive.clipper_hits
-                ))
-                .font(egui::FontId::monospace(12.0)),
-            );
-            ui.add_space(6.0);
-            let mut drive = self.overdrive.acoustic_drive_db;
-            if ui
-                .add(egui::Slider::new(&mut drive, 0.0..=6.0).text("Acoustic Overdrive (dB)"))
-                .changed()
-            {
-                next_drive = Some(drive);
             }
-            ui.add_space(8.0);
-            ui.colored_label(
-                ObsidianPalette::MUTED,
-                "Zero Kernel Risk | Atomic state_journal.json Rollback",
-            );
-        });
-        if let Some(p) = next_prof {
-            self.overdrive.profile = p;
-            self.send_req(IpcRequest::SetOverdriveProfile(p));
-        }
-        if let Some(d) = next_drive {
-            self.overdrive.acoustic_drive_db = d;
-            self.send_req(IpcRequest::SetAcousticDriveDb(d));
         }
 
-        let mut pending_cmd: Option<HeadphoneCommand> = None;
-        let mut pending_hfp: Option<bool> = None;
-        let mut pending_auto: Option<AudioAutomationConfig> = None;
+        let viewport_size = ctx.screen_rect().size();
+        let spec =
+            ResponsiveSpec::from_viewport(viewport_size, self.settings.manual_sidebar_collapsed);
+        if (spec.font_scale - self.last_font_scale).abs() > 0.005 {
+            theme::apply_studio_style(ctx, spec.font_scale);
+            self.last_font_scale = spec.font_scale;
+        }
 
-        paint_clipped_card(
-            ui,
-            firmware_rect,
-            "FIRMWARE & RADIO CONTROLS (HP208)",
-            |ui| {
-                if is_usbc {
-                    ui.colored_label(
-                    ObsidianPalette::AMBER,
-                    "USB-C digital audio active -- Bluetooth radio off; SPP/BLE controls paused.",
-                );
-                    ui.add_space(4.0);
-                }
+        let mut pending_actions = Vec::new();
+        let accent = self.active_mode_accent();
 
-                ui.add_enabled_ui(!is_usbc, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut ldac = self.state.ldac_enabled;
-                        if ui.checkbox(&mut ldac, "Auto-LDAC (990 kbps)").changed() {
-                            pending_cmd = Some(HeadphoneCommand::SetLdac(ldac));
-                        }
-                        let mut mp = self.state.multipoint_enabled;
-                        if ui.checkbox(&mut mp, "Dual-Device Multipoint").changed() {
-                            pending_cmd = Some(HeadphoneCommand::SetMultipoint(mp));
-                        }
-                    });
-                    if self.state.ldac_enabled && self.state.multipoint_enabled {
-                        ui.colored_label(
-                            ObsidianPalette::AMBER,
-                            "Warning: Multipoint destabilizes 990 kbps LDAC.",
-                        );
-                    }
+        if let Some(a) = paint_sidebar(
+            ctx,
+            spec,
+            self.route,
+            self.log.warning_count(),
+            self.log.len(),
+            accent,
+            &mut self.settings,
+        ) {
+            pending_actions.push(a);
+        }
 
-                    ui.separator();
-                    ui.label("45 dB Hybrid ANC:");
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, mode) in [
-                            ("Off", AncMode::Off),
-                            ("Transparency", AncMode::Transparency),
-                            ("Adaptive", AncMode::Adaptive),
-                            ("Lv 1", AncMode::Manual(1)),
-                            ("Lv 2", AncMode::Manual(2)),
-                            ("Lv 3", AncMode::Manual(3)),
-                            ("Lv 4", AncMode::Manual(4)),
-                            ("Lv 5", AncMode::Manual(5)),
-                        ] {
-                            if ui
-                                .selectable_label(self.state.anc_mode == mode, label)
-                                .clicked()
-                            {
-                                pending_cmd = Some(HeadphoneCommand::SetAnc(mode));
+        pending_actions.extend(paint_top_bar(
+            ctx,
+            spec,
+            self.route,
+            &self.state,
+            self.overdrive.profile,
+            self.verified_write_opcodes,
+            self.service_online,
+            &mut self.settings,
+        ));
+
+        if let Some(a) = paint_footer(
+            ctx,
+            spec,
+            self.verified_write_opcodes,
+            self.apo_heartbeat,
+            self.service_online,
+            &mut self.settings,
+        ) {
+            pending_actions.push(a);
+        }
+
+        let mut audio_actions = Vec::new();
+        let mut display_actions = Vec::new();
+        let mut diagnostics_actions = Vec::new();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(StudioTheme::BG_CANVAS))
+            .show(ctx, |ui| match self.route {
+                AppRoute::Home => {
+                    let peak_slice = &self.peak_history[..self.peak_history_len];
+                    let display_summary = self.display_state.snapshot.short_home_summary();
+                    let display_online = self.display_state.snapshot.any_ddc_ready();
+                    let display_hdr_locked = self.display_state.snapshot.hdr_active;
+                    let data = HomeContext {
+                        telemetry_rev: self.telemetry_rev,
+                        headphone: &self.state,
+                        overdrive: &self.overdrive,
+                        hfp_locked_stereo: self.hfp_locked_stereo,
+                        apo_bound: self.apo_bound,
+                        apo_heartbeat: self.apo_heartbeat,
+                        verified_write_opcodes: self.verified_write_opcodes,
+                        service_online: self.service_online,
+                        peak_history: peak_slice,
+                        display_summary: &display_summary,
+                        display_online,
+                        display_hdr_locked,
+                    };
+                    if let Some(home_act) =
+                        paint_home_cockpit(ui, spec, &data, &mut self.home_cache)
+                    {
+                        match home_act {
+                            HomeAction::Navigate(r) => {
+                                pending_actions.push(ShellAction::Navigate(r));
                             }
-                        }
-                    });
-
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        let mut gm = self.state.game_mode_enabled;
-                        if ui.checkbox(&mut gm, "Game Mode (0.08 s)").changed() {
-                            pending_cmd = Some(HeadphoneCommand::SetGameMode(gm));
-                        }
-                        let mut sa = self.state.spatial_audio_enabled;
-                        if ui.checkbox(&mut sa, "Spatial Audio").changed() {
-                            pending_cmd = Some(HeadphoneCommand::SetSpatialAudio(sa));
-                        }
-                        let mut hfp_lock = self.hfp_locked_stereo;
-                        if ui
-                            .checkbox(&mut hfp_lock, "Stereo Lock (Disable HFP)")
-                            .changed()
-                        {
-                            pending_hfp = Some(hfp_lock);
-                        }
-                    });
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Voice Prompts:");
-                        for (label, vp) in [
-                            ("English", VoicePromptMode::English),
-                            ("Chinese", VoicePromptMode::Chinese),
-                            ("Beep", VoicePromptMode::Beep),
-                        ] {
-                            if ui
-                                .selectable_label(self.state.voice_prompt == vp, label)
-                                .clicked()
-                            {
-                                pending_cmd = Some(HeadphoneCommand::SetVoicePrompt(vp));
-                            }
-                        }
-                    });
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Button Remap:");
-                        let left_label = BUTTON_ACTIONS
-                            .iter()
-                            .find(|(id, _)| *id == self.button_left_action)
-                            .map(|(_, s)| *s)
-                            .unwrap_or("Custom");
-                        egui::ComboBox::from_id_salt("btn_left")
-                            .selected_text(format!("L: {left_label}"))
-                            .show_ui(ui, |ui| {
-                                for &(id, lbl) in BUTTON_ACTIONS {
-                                    ui.selectable_value(&mut self.button_left_action, id, lbl);
-                                }
-                            });
-                        let right_label = BUTTON_ACTIONS
-                            .iter()
-                            .find(|(id, _)| *id == self.button_right_action)
-                            .map(|(_, s)| *s)
-                            .unwrap_or("Custom");
-                        egui::ComboBox::from_id_salt("btn_right")
-                            .selected_text(format!("R: {right_label}"))
-                            .show_ui(ui, |ui| {
-                                for &(id, lbl) in BUTTON_ACTIONS {
-                                    ui.selectable_value(&mut self.button_right_action, id, lbl);
-                                }
-                            });
-                        if ui.button("Apply Remap").clicked() {
-                            pending_cmd = Some(HeadphoneCommand::SetButtonRemap {
-                                left_action: self.button_left_action,
-                                right_action: self.button_right_action,
-                            });
-                        }
-                    });
-                });
-
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let mut changed = false;
-                    changed |= ui
-                        .checkbox(&mut self.automation.etw_valorant_auto, "Valorant ETW Auto")
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut self.automation.discord_stereo_shield,
-                            "Discord Stereo Shield",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.automation.anc_hotkey_enabled, "ANC Hotkey")
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut self.automation.auto_transparency_on_pause,
-                            "Auto-Transparency on Pause",
-                        )
-                        .changed();
-                    if changed {
-                        pending_auto = Some(self.automation.clone());
-                    }
-                });
-            },
-        );
-
-        if let Some(cmd) = pending_cmd {
-            self.dispatch_cmd(cmd);
-        }
-        if let Some(lock) = pending_hfp {
-            self.send_req(IpcRequest::SetHfpStereoLock(lock));
-        }
-        if let Some(cfg) = pending_auto {
-            self.send_req(IpcRequest::SetAutomationConfig(cfg));
-        }
-    }
-
-    fn ui_eq_studio(&mut self, ui: &mut egui::Ui, area: egui::Rect, spec: ResponsiveSpec) {
-        let rows = split_rows(area, &[0.29, 0.71], spec.gap);
-        if rows.len() < 2 {
-            return;
-        }
-
-        let mut eq_cmd: Option<HeadphoneCommand> = None;
-        paint_clipped_card(ui, rows[0], "ONBOARD 8-BAND EQ (HEADPHONE DSP)", |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Flatten to 0 dB (+6 dB Headroom)").clicked() {
-                    self.onboard_draft_db = [0; 8];
-                    eq_cmd = Some(HeadphoneCommand::SetOnboardEq([0; 8]));
-                }
-                if ui.button("Apply Custom 8-Band").clicked() {
-                    eq_cmd = Some(HeadphoneCommand::SetOnboardEq(self.onboard_draft_db));
-                }
-            });
-            ui.horizontal(|ui| {
-                for (i, hz) in ONBOARD_EQ_BANDS_HZ.iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{hz}Hz"))
-                                .font(egui::FontId::monospace(11.0)),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut self.onboard_draft_db[i])
-                                .range(-6..=6)
-                                .suffix(" dB"),
-                        );
-                    });
-                }
-            });
-        });
-        if let Some(cmd) = eq_cmd {
-            self.dispatch_cmd(cmd);
-        }
-
-        let mut run_cal = false;
-        let auto_preamp = compute_auto_preamp_db(&self.peq_bands, 48_000.0);
-        let peak_l_lin = if self.overdrive.peak_l_dbfs > -95.0 {
-            10.0_f32.powf(self.overdrive.peak_l_dbfs / 20.0)
-        } else {
-            0.0
-        };
-        let peak_r_lin = if self.overdrive.peak_r_dbfs > -95.0 {
-            10.0_f32.powf(self.overdrive.peak_r_dbfs / 20.0)
-        } else {
-            0.0
-        };
-
-        paint_clipped_card(
-            ui,
-            rows[1],
-            "HOST 16-BAND LOG BODE PEQ + APO TELEMETRY",
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "APO Heartbeat: {} | Bound: {} | Auto-Preamp: {auto_preamp:+.2} dB",
-                            self.apo_heartbeat, self.apo_bound
-                        ))
-                        .font(egui::FontId::monospace(12.0)),
-                    );
-                    ui.separator();
-                    ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileA, "Profile A");
-                    ui.selectable_value(&mut self.compare_slot, CompareSlot::ProfileB, "Profile B");
-                    ui.selectable_value(&mut self.compare_slot, CompareSlot::Bypass, "Bypass");
-                    if ui.button("Run Loopback Sweep").clicked() {
-                        run_cal = true;
-                    }
-                });
-
-                let bode_rect = egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    egui::Vec2::new(ui.available_width().max(120.0), 115.0),
-                );
-                ui.allocate_rect(bode_rect, egui::Sense::hover());
-                paint_bode_peq_canvas(
-                    ui,
-                    bode_rect,
-                    &self.peq_bands,
-                    48_000.0,
-                    self.compare_slot == CompareSlot::Bypass,
-                );
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Band:");
-                    egui::ComboBox::from_id_salt("peq_band_idx")
-                        .selected_text(format!("B{}", self.selected_band + 1))
-                        .show_ui(ui, |ui| {
-                            for idx in 0..MAX_BANDS {
-                                ui.selectable_value(
-                                    &mut self.selected_band,
-                                    idx,
-                                    format!("Band {}", idx + 1),
+                            HomeAction::SelectOverdrive(prof) => {
+                                self.send_req(
+                                    "Audio Overdrive",
+                                    IpcRequest::SetOverdriveProfile(prof),
+                                    true,
                                 );
                             }
-                        });
-                    let band = &mut self.peq_bands[self.selected_band];
-                    ui.checkbox(&mut band.enabled, "On");
-                    egui::ComboBox::from_id_salt("peq_band_kind")
-                        .selected_text(format!("{:?}", band.kind))
-                        .show_ui(ui, |ui| {
-                            for k in [
-                                FilterKind::Peak,
-                                FilterKind::LowShelf,
-                                FilterKind::HighShelf,
-                                FilterKind::LowPass,
-                                FilterKind::HighPass,
-                                FilterKind::Bypass,
-                            ] {
-                                ui.selectable_value(&mut band.kind, k, format!("{k:?}"));
-                            }
-                        });
-                    ui.add(
-                        egui::DragValue::new(&mut band.freq_hz)
-                            .range(20.0..=20_000.0)
-                            .speed(10.0)
-                            .suffix(" Hz"),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut band.gain_db)
-                            .range(-12.0..=12.0)
-                            .speed(0.1)
-                            .suffix(" dB"),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut band.q)
-                            .range(0.2..=12.0)
-                            .speed(0.05)
-                            .prefix("Q "),
-                    );
-                });
-
-                paint_peak_meter(ui, "L", peak_l_lin);
-                paint_peak_meter(ui, "R", peak_r_lin);
-
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [ui.available_width() - 165.0, 26.0],
-                        egui::TextEdit::singleline(&mut self.autoeq_paste).hint_text(
-                            "Drop AutoEQ .txt file anywhere or paste preset lines here...",
-                        ),
-                    );
-                    if ui.button("Import AutoEQ .txt").clicked() {
-                        let parsed = parse_autoeq_txt(&self.autoeq_paste);
-                        self.peq_bands = parsed.bands;
-                        self.status_line = format!(
-                            "Imported {} AutoEQ bands (Preamp {:.1} dB)",
-                            parsed.active_count, parsed.preamp_db
-                        );
+                        }
                     }
-                });
-            },
-        );
-
-        if run_cal {
-            self.run_svc_tool(&["audio-calibrate"], "Digital loopback calibration");
-        }
-    }
-
-    fn ui_diagnostics(&mut self, ui: &mut egui::Ui, area: egui::Rect, spec: ResponsiveSpec) {
-        let cols = if spec.two_col {
-            split_columns(area, &[0.50, 0.50], spec.gap)
-        } else {
-            split_rows(area, &[0.48, 0.52], spec.gap)
-        };
-        if cols.len() < 2 {
-            return;
-        }
-
-        let mut action: Option<&'static str> = None;
-        paint_clipped_card(ui, cols[0], "INTEL AX210 & WINDOWS 11 COMPLIANCE", |ui| {
-            ui.label("Keep AX210 Wi-Fi on 5/6 GHz so LDAC holds 3-DH5 (46.9% airtime).");
-            ui.label(
-                egui::RichText::new(format!(
-                    "HFP Stereo-Lock Active: {} | APO Bound: {} | Heartbeat: {}",
-                    self.hfp_locked_stereo, self.apo_bound, self.apo_heartbeat
-                ))
-                .font(egui::FontId::monospace(12.0)),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Run AX210 Check").clicked() {
-                    action = Some("ax210");
                 }
-                if ui.button("Run BT Scan").clicked() {
-                    action = Some("btscan");
+                AppRoute::AudioStudio => {
+                    let data = AudioStudioContext {
+                        telemetry_rev: self.telemetry_rev,
+                        headphone: &self.state,
+                        overdrive: &self.overdrive,
+                        automation: &self.automation,
+                        hfp_locked_stereo: self.hfp_locked_stereo,
+                        apo_bound: self.apo_bound,
+                        apo_heartbeat: self.apo_heartbeat,
+                        verified_write_opcodes: self.verified_write_opcodes,
+                        in_match_mode: false,
+                        diag_output: &self.diag_output,
+                    };
+                    audio_actions = paint_audio_studio(ui, spec, &mut self.audio_studio, &data);
                 }
-            });
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.diag_output)
-                        .font(egui::FontId::monospace(11.0))
-                        .desired_width(f32::INFINITY),
-                );
-            });
-        });
-
-        paint_clipped_card(ui, cols[1], "VERIFICATION & EMERGENCY RECOVERY", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Verify Live LDAC (WPR)").clicked() {
-                    action = Some("wpr");
+                AppRoute::Display => {
+                    display_actions = paint_display_view(ui, spec, &mut self.display_state);
                 }
-                if ui.button("Run Digital Loopback Sweep").clicked() {
-                    action = Some("cal");
-                }
-                if ui.button("Emergency Restore All Defaults").clicked() {
-                    action = Some("restore");
+                AppRoute::Diagnostics => {
+                    let monitor_brightness = self
+                        .display_state
+                        .brightness_draft
+                        .round()
+                        .clamp(0.0, 100.0) as u32;
+                    let monitor_contrast =
+                        self.display_state.contrast_draft.round().clamp(0.0, 100.0) as u32;
+                    let data = DiagnosticsContext {
+                        hfp_locked_stereo: self.hfp_locked_stereo,
+                        apo_bound: self.apo_bound,
+                        apo_heartbeat: self.apo_heartbeat,
+                        verified_write_opcodes: self.verified_write_opcodes,
+                        service_online: self.service_online,
+                        overdrive: &self.overdrive,
+                        diag_output: &self.diag_output,
+                        monitor_brightness,
+                        monitor_contrast,
+                    };
+                    diagnostics_actions =
+                        paint_diagnostics_view(ui, spec, &mut self.diagnostics_state, &data);
                 }
             });
-            ui.add_space(8.0);
-            ui.colored_label(
-                ObsidianPalette::MUTED,
-                "Emergency Restore reverses FxProperties, HFP Stereo-Lock, AVRCP, AX210 USB sleep, and MMCSS atomically.",
-            );
-        });
 
-        match action {
-            Some("ax210") => self.run_svc_tool(&["ax210-check"], "AX210 check"),
-            Some("btscan") => self.run_svc_tool(&["bt-scan"], "Bluetooth scan"),
-            Some("cal") => self.run_svc_tool(&["audio-calibrate"], "Loopback sweep"),
-            Some("wpr") => {
-                let script = dwm_tray::resolve_verify_ldac_script();
-                let _ = Command::new("powershell")
-                    .args([
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        &script.to_string_lossy(),
-                        "-DownloadWprp",
-                    ])
-                    .spawn();
-                self.status_line = format!("Launched {}", script.display());
+        for act in audio_actions {
+            match act {
+                AudioStudioAction::ApplyHostEq(cfg) => {
+                    self.send_req("Host EQ", IpcRequest::ApplyHostEq(cfg), true);
+                }
+                AudioStudioAction::SelectOverdrive(prof) => {
+                    self.send_req(
+                        "Audio Overdrive",
+                        IpcRequest::SetOverdriveProfile(prof),
+                        true,
+                    );
+                }
+                AudioStudioAction::SetAcousticDrive(db) => {
+                    self.send_req(
+                        "Acoustic Overdrive",
+                        IpcRequest::SetAcousticDriveDb(db),
+                        true,
+                    );
+                }
+                AudioStudioAction::SendBtCommand(lbl, cmd) => {
+                    self.send_req(lbl, IpcRequest::SendCommand(cmd), true);
+                }
+                AudioStudioAction::SetHfpStereoLock(en) => {
+                    self.send_req("HFP Stereo Lock", IpcRequest::SetHfpStereoLock(en), false);
+                }
+                AudioStudioAction::SetAutomation(cfg) => {
+                    self.send_req("Automation", IpcRequest::SetAutomationConfig(cfg), true);
+                }
+                AudioStudioAction::RestoreAudioScoped => {
+                    self.send_req(
+                        "Restore Audio",
+                        IpcRequest::ApplyHostEq(Box::new(self.audio_studio.to_host_eq_config())),
+                        true,
+                    );
+                    self.send_req(
+                        "Reset Overdrive",
+                        IpcRequest::SetOverdriveProfile(OverdriveProfile::OffStock),
+                        true,
+                    );
+                }
+                AudioStudioAction::RunSvcCli(lbl, args) => {
+                    self.worker.run_svc_cli(lbl, &args);
+                }
+                AudioStudioAction::LaunchWprLdac => self.launch_wpr_ldac(),
+                AudioStudioAction::ImportAutoEqText(detail) => {
+                    self.log
+                        .push(LogSeverity::Ack, "AutoEQ Import", detail.clone());
+                    self.toasts
+                        .push(LogSeverity::Ack, "AutoEQ Imported", detail);
+                }
             }
-            Some("restore") => self.send_req(IpcRequest::RestoreDefaults),
-            _ => {}
+        }
+        self.dispatch_display_actions(display_actions);
+        self.dispatch_diagnostics_actions(diagnostics_actions);
+
+        // Glowing Amber AutoEQ .txt Drag-and-Drop Overlay
+        if hovering_file {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("autoeq_drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    let painter = ui.painter_at(screen);
+                    painter.rect_filled(
+                        screen,
+                        egui::CornerRadius::ZERO,
+                        StudioTheme::with_alpha(StudioTheme::BG_CANVAS, 210),
+                    );
+                    let box_r = screen.shrink(36.0);
+                    painter.rect(
+                        box_r,
+                        egui::CornerRadius::same(12),
+                        StudioTheme::selected_fill(StudioTheme::AMBER),
+                        egui::Stroke::new(2.0_f32, StudioTheme::AMBER_BRIGHT),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        box_r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Drop AutoEQ / Equalizer APO .txt or .tufprofile.json to Apply Live",
+                        font_eyebrow(spec.font_scale * 1.1),
+                        StudioTheme::AMBER_BRIGHT,
+                    );
+                });
+        }
+
+        // Overlays: Slide-over Activity Log Drawer, Force Rollback Modal, Non-blocking Toasts
+        paint_activity_log_drawer(
+            ctx,
+            &mut self.log_drawer_open,
+            &mut self.log,
+            spec.font_scale,
+        );
+        match paint_rollback_modal(ctx, &mut self.rollback_modal_open, spec.font_scale) {
+            RollbackDecision::Confirm => {
+                self.send_req("Force Rollback", IpcRequest::RestoreDefaults, true);
+            }
+            RollbackDecision::Cancel | RollbackDecision::None => {}
+        }
+        if paint_toast_stack(ctx, &mut self.toasts, spec.font_scale) {
+            self.log_drawer_open = true;
+        }
+
+        for act in pending_actions {
+            self.handle_shell_action(ctx, frame, spec, act);
         }
     }
 }
@@ -753,8 +837,9 @@ fn main() -> eframe::Result<()> {
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 680.0])
-            .with_min_inner_size([960.0, 600.0])
+            .with_decorations(true)
+            .with_inner_size([1040.0, 680.0])
+            .with_min_inner_size([640.0, 500.0])
             .with_visible(!start_minimized),
         ..Default::default()
     };
@@ -762,8 +847,336 @@ fn main() -> eframe::Result<()> {
         dwm_tray::APP_WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(obsidian_visuals());
-            Ok(Box::new(Max5sApp::new(start_minimized)))
+            theme::install_studio_fonts(&cc.egui_ctx);
+            theme::apply_studio_style(&cc.egui_ctx, 1.0);
+            let chrome_ok = win11_chrome::apply_win11_chrome(cc, false);
+            let mut app = Max5sApp::new(start_minimized, Some(cc.egui_ctx.clone()));
+            app.dwm_applied = chrome_ok;
+            Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod phase_f5_audit_tests {
+    use super::*;
+    use crate::audio_studio::{AudioSubTab, EqViewMode, preset_harman_2018};
+    use crate::diagnostics_view::DiagnosticsSubTab;
+    use eframe::egui::{Pos2, Rect, Vec2, ViewportId};
+    use max5s_proto::state::{AncMode, TransportLink};
+    use std::time::Duration;
+
+    #[test]
+    fn all_routes_and_shell_render_cleanly_across_viewports_and_zoom_levels() {
+        let hp = HeadphoneState {
+            link: TransportLink::Bluetooth,
+            battery_percent: Some(92),
+            ldac_enabled: true,
+            anc_mode: AncMode::Manual(5),
+            ..Default::default()
+        };
+        let od = OverdriveTelemetry {
+            profile: OverdriveProfile::HiRes990k,
+            acoustic_drive_db: 2.0,
+            peak_l_dbfs: -8.0,
+            peak_r_dbfs: -9.5,
+            headroom_6db_unlocked: true,
+            ..Default::default()
+        };
+        let auto = AudioAutomationConfig::default();
+        let history = [0.1_f32, 0.25, 0.4, 0.55, 0.35, 0.48];
+        let mut settings = ShellSettings::default();
+        let mut log = ActivityLog::default();
+        log.push(LogSeverity::Ack, "Startup", "Snapshot synced");
+        log.push(LogSeverity::Warn, "HP208", "Write lock active");
+        let mut toasts = ToastStack::default();
+        toasts.push(LogSeverity::Ack, "Phase F5", "Audit running");
+
+        let mut home_cache = HomeTextCache::default();
+        let mut audio_state = AudioStudioState::default();
+        audio_state.apply_builtin_preset("Harman 2018", preset_harman_2018());
+        let mut disp_state = DisplayState::default();
+        let mut diag_state = DiagnosticsState::default();
+
+        for &zoom in &[0.85_f32, 1.00, 1.30] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            for (phys_w, phys_h) in [
+                (760.0_f32, 760.0),
+                (960.0, 540.0),
+                (1040.0, 680.0),
+                (1536.0, 864.0),
+                (1920.0, 1080.0),
+                (2560.0, 1440.0),
+            ] {
+                let logical = Vec2::new(phys_w / zoom, phys_h / zoom);
+                let spec = ResponsiveSpec::from_viewport(logical, None);
+                let mut frame_idx = 0usize;
+
+                for route in [
+                    AppRoute::Home,
+                    AppRoute::AudioStudio,
+                    AppRoute::Display,
+                    AppRoute::Diagnostics,
+                ] {
+                    match route {
+                        AppRoute::AudioStudio => {
+                            for (subtab, eq_mode) in [
+                                (AudioSubTab::EqStudioRack, EqViewMode::Parametric16),
+                                (AudioSubTab::EqStudioRack, EqViewMode::Graphic10),
+                                (AudioSubTab::HeadphoneOverdrive, EqViewMode::Parametric16),
+                                (AudioSubTab::CalibrationDiag, EqViewMode::Parametric16),
+                            ] {
+                                audio_state.subtab = subtab;
+                                audio_state.eq_mode = eq_mode;
+                                run_full_shell_frame(
+                                    &ctx,
+                                    logical,
+                                    spec,
+                                    route,
+                                    frame_idx as f64,
+                                    &hp,
+                                    &od,
+                                    &auto,
+                                    &history,
+                                    &mut settings,
+                                    &mut log,
+                                    &mut toasts,
+                                    &mut home_cache,
+                                    &mut audio_state,
+                                    &mut disp_state,
+                                    &mut diag_state,
+                                );
+                                frame_idx += 1;
+                            }
+                        }
+                        AppRoute::Diagnostics => {
+                            for sub in [
+                                DiagnosticsSubTab::HealthAndUpdates,
+                                DiagnosticsSubTab::VanguardSecurity,
+                                DiagnosticsSubTab::SystemHygiene,
+                            ] {
+                                diag_state.subtab = sub;
+                                run_full_shell_frame(
+                                    &ctx,
+                                    logical,
+                                    spec,
+                                    route,
+                                    frame_idx as f64,
+                                    &hp,
+                                    &od,
+                                    &auto,
+                                    &history,
+                                    &mut settings,
+                                    &mut log,
+                                    &mut toasts,
+                                    &mut home_cache,
+                                    &mut audio_state,
+                                    &mut disp_state,
+                                    &mut diag_state,
+                                );
+                                frame_idx += 1;
+                            }
+                        }
+                        _ => {
+                            run_full_shell_frame(
+                                &ctx,
+                                logical,
+                                spec,
+                                route,
+                                frame_idx as f64,
+                                &hp,
+                                &od,
+                                &auto,
+                                &history,
+                                &mut settings,
+                                &mut log,
+                                &mut toasts,
+                                &mut home_cache,
+                                &mut audio_state,
+                                &mut disp_state,
+                                &mut diag_state,
+                            );
+                            frame_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!home_cache.peak_l.as_str().is_empty());
+        assert!(!audio_state.text_cache.apo_badge.as_str().is_empty());
+        assert!(!settings.footer_hb_cache.as_str().is_empty());
+    }
+
+    #[test]
+    fn steady_state_idle_settles_to_zero_hz_without_timer_repaints() {
+        let hp = HeadphoneState::default();
+        let od = OverdriveTelemetry::default();
+        let auto = AudioAutomationConfig::default();
+        let history = [0.0_f32; 8];
+        let mut settings = ShellSettings::default();
+        let mut log = ActivityLog::default();
+        let mut toasts = ToastStack::default();
+        let mut home_cache = HomeTextCache::default();
+        let mut audio_state = AudioStudioState::default();
+        let mut disp_state = DisplayState::default();
+        let mut diag_state = DiagnosticsState::default();
+
+        let logical = Vec2::new(1040.0, 680.0);
+        let spec = ResponsiveSpec::from_viewport(logical, None);
+
+        for route in [
+            AppRoute::Home,
+            AppRoute::AudioStudio,
+            AppRoute::Display,
+            AppRoute::Diagnostics,
+        ] {
+            let ctx = egui::Context::default();
+            // Frame 0 initializes animation values; Frame 1 at +2.0s verifies settled 0 Hz idle
+            let _ = run_full_shell_frame(
+                &ctx,
+                logical,
+                spec,
+                route,
+                0.0,
+                &hp,
+                &od,
+                &auto,
+                &history,
+                &mut settings,
+                &mut log,
+                &mut toasts,
+                &mut home_cache,
+                &mut audio_state,
+                &mut disp_state,
+                &mut diag_state,
+            );
+            let out = run_full_shell_frame(
+                &ctx,
+                logical,
+                spec,
+                route,
+                2.0,
+                &hp,
+                &od,
+                &auto,
+                &history,
+                &mut settings,
+                &mut log,
+                &mut toasts,
+                &mut home_cache,
+                &mut audio_state,
+                &mut disp_state,
+                &mut diag_state,
+            );
+            let delay = out
+                .viewport_output
+                .get(&ViewportId::ROOT)
+                .map(|v| v.repaint_delay)
+                .unwrap_or(Duration::ZERO);
+            assert_eq!(
+                delay,
+                Duration::MAX,
+                "Route {route:?} requested idle repaint ({delay:?}) instead of 0 Hz"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_full_shell_frame(
+        ctx: &egui::Context,
+        logical: Vec2,
+        spec: ResponsiveSpec,
+        route: AppRoute,
+        time_sec: f64,
+        hp: &HeadphoneState,
+        od: &OverdriveTelemetry,
+        auto: &AudioAutomationConfig,
+        history: &[f32],
+        settings: &mut ShellSettings,
+        log: &mut ActivityLog,
+        toasts: &mut ToastStack,
+        home_cache: &mut HomeTextCache,
+        audio_state: &mut AudioStudioState,
+        disp_state: &mut DisplayState,
+        diag_state: &mut DiagnosticsState,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical)),
+            time: Some(time_sec),
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| {
+            let accent = StudioTheme::AMBER;
+            let _ = paint_sidebar(
+                ctx,
+                spec,
+                route,
+                log.warning_count(),
+                log.len(),
+                accent,
+                settings,
+            );
+            let _ = paint_top_bar(ctx, spec, route, hp, od.profile, 0, true, settings);
+            let _ = paint_footer(ctx, spec, 0, 120, true, settings);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(StudioTheme::BG_CANVAS))
+                .show(ctx, |ui| match route {
+                    AppRoute::Home => {
+                        let data = HomeContext {
+                            telemetry_rev: 1,
+                            headphone: hp,
+                            overdrive: od,
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            service_online: true,
+                            peak_history: history,
+                            display_summary: "DDC Offline · Click to Probe",
+                            display_online: false,
+                            display_hdr_locked: false,
+                        };
+                        let _ = paint_home_cockpit(ui, spec, &data, home_cache);
+                    }
+                    AppRoute::AudioStudio => {
+                        let data = AudioStudioContext {
+                            telemetry_rev: 1,
+                            headphone: hp,
+                            overdrive: od,
+                            automation: auto,
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            in_match_mode: false,
+                            diag_output: "Clean",
+                        };
+                        let _ = paint_audio_studio(ui, spec, audio_state, &data);
+                    }
+                    AppRoute::Display => {
+                        let _ = paint_display_view(ui, spec, disp_state);
+                    }
+                    AppRoute::Diagnostics => {
+                        let data = DiagnosticsContext {
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            service_online: true,
+                            overdrive: od,
+                            diag_output: "Drift items: 0",
+                            monitor_brightness: 70,
+                            monitor_contrast: 50,
+                        };
+                        let _ = paint_diagnostics_view(ui, spec, diag_state, &data);
+                    }
+                });
+            let mut drawer = false;
+            let mut modal = false;
+            paint_activity_log_drawer(ctx, &mut drawer, log, spec.font_scale);
+            let _ = paint_rollback_modal(ctx, &mut modal, spec.font_scale);
+            let _ = paint_toast_stack(ctx, toasts, spec.font_scale);
+        })
+    }
 }

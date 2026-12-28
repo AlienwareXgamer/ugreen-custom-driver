@@ -1,6 +1,9 @@
 pub mod profile_io;
 pub mod updater;
 
+use max5s_dsp::bs2b::Bs2bPreset;
+use max5s_dsp::peq::MAX_BANDS;
+use max5s_dsp::svf::BandParams;
 use max5s_proto::state::{AncMode, HeadphoneState, VoicePromptMode};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
@@ -114,6 +117,92 @@ pub struct MatchModeEvent {
     pub exe_name: String,
 }
 
+/// Server-validated Host EFX sAPO 16-band PEQ + Studio Rack configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostEqConfig {
+    pub enabled: bool,
+    pub bands: [BandParams; MAX_BANDS],
+    /// `None` enables 512-point Auto-Preamp solver; `Some(db)` applies manual preamp (`-24..=12 dB`).
+    pub manual_preamp_db: Option<f64>,
+    pub bs2b: Bs2bPreset,
+    pub loudness_enabled: bool,
+    /// Reference Windows volume scalar (`0.25..=1.0`, default `0.75`) for ISO-226 compensation.
+    pub loudness_ref_vol: f32,
+    pub trim_l_db: f32,
+    pub trim_r_db: f32,
+}
+
+impl Default for HostEqConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bands: [BandParams::default(); MAX_BANDS],
+            manual_preamp_db: None,
+            bs2b: Bs2bPreset::Off,
+            loudness_enabled: false,
+            loudness_ref_vol: 0.75,
+            trim_l_db: 0.0,
+            trim_r_db: 0.0,
+        }
+    }
+}
+
+impl HostEqConfig {
+    pub fn sanitized(mut self) -> Self {
+        for b in &mut self.bands {
+            b.freq_hz = if b.freq_hz.is_finite() {
+                b.freq_hz.clamp(20.0, 20_000.0)
+            } else {
+                1000.0
+            };
+            b.gain_db = if b.gain_db.is_finite() {
+                b.gain_db.clamp(-18.0, 18.0)
+            } else {
+                0.0
+            };
+            b.q = if b.q.is_finite() {
+                b.q.clamp(0.15, 18.0)
+            } else {
+                1.0
+            };
+        }
+        self.manual_preamp_db = self.manual_preamp_db.and_then(|v| {
+            if v.is_finite() {
+                Some(v.clamp(-24.0, 12.0))
+            } else {
+                None
+            }
+        });
+        self.loudness_ref_vol = if self.loudness_ref_vol.is_finite() {
+            self.loudness_ref_vol.clamp(0.25, 1.0)
+        } else {
+            0.75
+        };
+        self.trim_l_db = if self.trim_l_db.is_finite() {
+            self.trim_l_db.clamp(-6.0, 6.0)
+        } else {
+            0.0
+        };
+        self.trim_r_db = if self.trim_r_db.is_finite() {
+            self.trim_r_db.clamp(-6.0, 6.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Computes ISO 226-inspired loudness shelf boosts (`(low_85hz_db, high_10khz_db)`).
+    pub fn loudness_shelves_db(&self) -> (f64, f64) {
+        if !self.loudness_enabled {
+            return (0.0, 0.0);
+        }
+        let deficit = (1.0 - self.loudness_ref_vol.clamp(0.25, 1.0)) as f64;
+        let low = (deficit * 12.0).clamp(0.0, 9.0);
+        let high = (deficit * 4.5).clamp(0.0, 3.5);
+        (low, high)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     GetSnapshot,
@@ -122,6 +211,7 @@ pub enum IpcRequest {
     SetAcousticDriveDb(f32),
     SetAutomationConfig(AudioAutomationConfig),
     SetHfpStereoLock(bool),
+    ApplyHostEq(Box<HostEqConfig>),
     NotifyMatchMode(MatchModeEvent),
     RestoreDefaults,
 }
@@ -131,11 +221,19 @@ pub struct ServiceSnapshot {
     pub headphone: HeadphoneState,
     pub hfp_locked_stereo: bool,
     pub apo_bound: bool,
+    #[serde(default)]
+    pub overdrive: OverdriveTelemetry,
+    #[serde(default)]
+    pub automation: AudioAutomationConfig,
+    #[serde(default)]
+    pub host_eq: HostEqConfig,
+    #[serde(default)]
+    pub verified_write_opcodes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcResponse {
-    Snapshot(ServiceSnapshot),
+    Snapshot(Box<ServiceSnapshot>),
     Ack(HeadphoneState),
     Error(String),
 }
@@ -234,6 +332,30 @@ mod tests {
         let json = serde_json::to_string(&req).expect("serialize");
         let parsed: IpcRequest = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(req, parsed);
+
+        let eq_req = IpcRequest::ApplyHostEq(Box::default());
+        let eq_json = serde_json::to_string(&eq_req).expect("serialize host eq");
+        assert!(
+            eq_json.len() < 4096,
+            "HostEq IPC exceeded 4 KB pipe frame: {}",
+            eq_json.len()
+        );
+
+        let snap_resp = IpcResponse::Snapshot(Box::new(ServiceSnapshot {
+            headphone: HeadphoneState::default(),
+            hfp_locked_stereo: false,
+            apo_bound: false,
+            overdrive: OverdriveTelemetry::default(),
+            automation: AudioAutomationConfig::default(),
+            host_eq: HostEqConfig::default(),
+            verified_write_opcodes: 0,
+        }));
+        let snap_json = serde_json::to_string(&snap_resp).expect("serialize snapshot");
+        assert!(
+            snap_json.len() < 4096,
+            "Snapshot IPC exceeded 4 KB pipe frame: {}",
+            snap_json.len()
+        );
     }
 
     #[test]

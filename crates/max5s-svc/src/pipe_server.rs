@@ -1,8 +1,8 @@
 use crate::etw_orchestrator::MatchModeOrchestrator;
 use crate::overdrive::OverdriveEngine;
 use max5s_ipc::{
-    AudioAutomationConfig, HeadphoneCommand, INSTALL_DIR, IpcRequest, IpcResponse, PIPE_NAME,
-    PIPE_SDDL, ServiceSnapshot, StateJournal, clamp_acoustic_drive_db,
+    AudioAutomationConfig, HeadphoneCommand, HostEqConfig, INSTALL_DIR, IpcRequest, IpcResponse,
+    PIPE_NAME, PIPE_SDDL, ServiceSnapshot, StateJournal, clamp_acoustic_drive_db,
 };
 use max5s_proto::opcodes::OpcodeRegistry;
 use max5s_proto::state::HeadphoneState;
@@ -54,6 +54,8 @@ pub struct ServiceRuntime {
     pub headphone: HeadphoneState,
     pub overdrive: OverdriveEngine,
     pub automation: AudioAutomationConfig,
+    pub host_eq: HostEqConfig,
+    pub in_match_mode: bool,
     #[cfg(windows)]
     shmem_host: Option<crate::apo_bind::ApoShmemHost>,
 }
@@ -69,8 +71,18 @@ impl ServiceRuntime {
             headphone: HeadphoneState::default(),
             overdrive: OverdriveEngine::new(),
             automation: AudioAutomationConfig::default(),
+            host_eq: HostEqConfig::default(),
+            in_match_mode: false,
             #[cfg(windows)]
             shmem_host: None,
+        }
+    }
+
+    pub fn effective_bs2b(&self) -> max5s_dsp::bs2b::Bs2bPreset {
+        if self.in_match_mode {
+            max5s_dsp::bs2b::Bs2bPreset::Off
+        } else {
+            self.host_eq.bs2b
         }
     }
 
@@ -84,31 +96,78 @@ impl ServiceRuntime {
 
     fn publish_shmem_control(&mut self) {
         #[cfg(windows)]
-        if let Some(host) = self.shmem_host.as_mut() {
+        {
+            let (low_db, high_db) = self.host_eq.loudness_shelves_db();
+            let eff_bs2b = self.effective_bs2b();
             let snap = max5s_dsp::shmem::ControlSnapshot {
+                enabled: self.host_eq.enabled,
+                preamp_db: self.host_eq.manual_preamp_db.unwrap_or(0.0),
                 acoustic_drive_db: self.overdrive.telemetry.acoustic_drive_db as f64,
-                ..Default::default()
+                bands: self.host_eq.bands,
+                bs2b_preset: eff_bs2b.to_u8(),
+                loudness_enabled: self.host_eq.loudness_enabled,
+                loudness_low_db: low_db,
+                loudness_high_db: high_db,
+                trim_l_db: self.host_eq.trim_l_db as f64,
+                trim_r_db: self.host_eq.trim_r_db as f64,
             };
-            host.publish_control(&snap);
+            if let Some(host) = self.shmem_host.as_mut() {
+                host.publish_control(&snap);
+            }
+        }
+    }
+
+    fn count_verified_write_opcodes(&self) -> usize {
+        let Ok(raw) = std::fs::read_to_string(&self.opcodes_path) else {
+            return 0;
+        };
+        let Ok(reg) = OpcodeRegistry::from_json_str(&raw) else {
+            return 0;
+        };
+        reg.ug1
+            .opcodes
+            .values()
+            .chain(reg.rcsp.opcodes.values())
+            .filter(|entry| !entry.read_only && entry.verified)
+            .count()
+    }
+
+    fn build_snapshot(&mut self) -> ServiceSnapshot {
+        if let Ok(link) = crate::endpoints::detect_hp208_transport() {
+            self.headphone.link = link;
+        }
+        if matches!(
+            self.headphone.link,
+            max5s_proto::state::TransportLink::Bluetooth
+                | max5s_proto::state::TransportLink::BluetoothLeAudio
+        ) {
+            if let Some(pct) = crate::ax210::query_hp208_pnp_battery_percent() {
+                self.headphone.battery_percent = Some(pct);
+            }
+        } else {
+            self.headphone.battery_percent = None;
+        }
+        self.overdrive.telemetry.wifi_24ghz_risk =
+            crate::ax210::query_active_wifi_band().is_24ghz_risk();
+        if self.headphone.link == max5s_proto::state::TransportLink::UsbC {
+            self.overdrive.telemetry.usb_buffer_ms = crate::overdrive::query_usbc_min_period_ms();
+        } else {
+            self.overdrive.telemetry.usb_buffer_ms = None;
+        }
+        ServiceSnapshot {
+            headphone: self.headphone.clone(),
+            hfp_locked_stereo: self.journal.hfp_disabled,
+            apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
+            overdrive: self.overdrive.telemetry.clone(),
+            automation: self.automation.clone(),
+            host_eq: self.host_eq.clone(),
+            verified_write_opcodes: self.count_verified_write_opcodes(),
         }
     }
 
     pub fn handle_request(&mut self, req: IpcRequest) -> IpcResponse {
         match req {
-            IpcRequest::GetSnapshot => {
-                if let Ok(link) = crate::endpoints::detect_hp208_transport() {
-                    self.headphone.link = link;
-                }
-                if self.headphone.battery_percent.is_none() {
-                    self.headphone.battery_percent =
-                        crate::ax210::query_hp208_pnp_battery_percent();
-                }
-                IpcResponse::Snapshot(ServiceSnapshot {
-                    headphone: self.headphone.clone(),
-                    hfp_locked_stereo: self.journal.hfp_disabled,
-                    apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
-                })
-            }
+            IpcRequest::GetSnapshot => IpcResponse::Snapshot(Box::new(self.build_snapshot())),
             IpcRequest::RestoreDefaults => match crate::ax210::restore_all(&self.journal_path) {
                 Ok(()) => {
                     self.journal = StateJournal::load(&self.journal_path).unwrap_or_default();
@@ -117,6 +176,8 @@ impl ServiceRuntime {
                         &mut self.journal,
                         &self.journal_path,
                     );
+                    self.host_eq = HostEqConfig::default();
+                    self.in_match_mode = false;
                     self.publish_shmem_control();
                     IpcResponse::Ack(self.headphone.clone())
                 }
@@ -150,15 +211,18 @@ impl ServiceRuntime {
                     &mut self.journal,
                     &self.journal_path,
                 ) {
-                    Ok(()) => IpcResponse::Snapshot(ServiceSnapshot {
-                        headphone: self.headphone.clone(),
-                        hfp_locked_stereo: self.journal.hfp_disabled,
-                        apo_bound: !self.journal.endpoint_fx_backups.is_empty(),
-                    }),
+                    Ok(()) => IpcResponse::Snapshot(Box::new(self.build_snapshot())),
                     Err(e) => IpcResponse::Error(e),
                 }
             }
+            IpcRequest::ApplyHostEq(cfg) => {
+                self.host_eq = cfg.sanitized();
+                self.publish_shmem_control();
+                IpcResponse::Ack(self.headphone.clone())
+            }
             IpcRequest::NotifyMatchMode(ev) => {
+                self.in_match_mode = ev.in_match;
+                self.publish_shmem_control();
                 let link = crate::endpoints::detect_hp208_transport()
                     .unwrap_or(max5s_proto::state::TransportLink::Disconnected);
                 let res = if ev.in_match {
@@ -610,6 +674,53 @@ mod tests {
             }
             other => panic!("unverified command must be blocked: {other:?}"),
         }
+        let _ = std::fs::remove_file(&jpath);
+    }
+
+    #[test]
+    fn runtime_applies_sanitized_host_eq_and_match_mode_bypasses_bs2b() {
+        let dir = std::env::temp_dir().join("max5s_runtime_eq_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let jpath = dir.join("state_journal.json");
+        let oppath = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/hp208_opcodes.json");
+
+        let mut rt = ServiceRuntime::load(&jpath, &oppath);
+        let mut cfg = HostEqConfig {
+            bs2b: max5s_dsp::bs2b::Bs2bPreset::ChuMoy700Hz60dB,
+            loudness_enabled: true,
+            loudness_ref_vol: 0.05,
+            trim_l_db: 12.0,
+            trim_r_db: -15.0,
+            ..Default::default()
+        };
+        cfg.bands[0].gain_db = 40.0;
+        assert!(matches!(
+            rt.handle_request(IpcRequest::ApplyHostEq(Box::new(cfg))),
+            IpcResponse::Ack(_)
+        ));
+        assert_eq!(rt.host_eq.loudness_ref_vol, 0.25);
+        assert_eq!(rt.host_eq.trim_l_db, 6.0);
+        assert_eq!(rt.host_eq.trim_r_db, -6.0);
+        assert_eq!(rt.host_eq.bands[0].gain_db, 18.0);
+        assert_eq!(
+            rt.effective_bs2b(),
+            max5s_dsp::bs2b::Bs2bPreset::ChuMoy700Hz60dB
+        );
+
+        let _ = rt.handle_request(IpcRequest::NotifyMatchMode(max5s_ipc::MatchModeEvent {
+            in_match: true,
+            exe_name: "VALORANT-Win64-Shipping.exe".to_string(),
+        }));
+        assert_eq!(rt.effective_bs2b(), max5s_dsp::bs2b::Bs2bPreset::Off);
+
+        let _ = rt.handle_request(IpcRequest::NotifyMatchMode(max5s_ipc::MatchModeEvent {
+            in_match: false,
+            exe_name: "VALORANT-Win64-Shipping.exe".to_string(),
+        }));
+        assert_eq!(
+            rt.effective_bs2b(),
+            max5s_dsp::bs2b::Bs2bPreset::ChuMoy700Hz60dB
+        );
         let _ = std::fs::remove_file(&jpath);
     }
 
