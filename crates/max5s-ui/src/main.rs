@@ -1,5 +1,7 @@
 mod audio_studio;
 mod ddc_monitor;
+mod diagnostics_view;
+mod display_view;
 mod dwm_tray;
 mod hero_visuals;
 mod home;
@@ -13,12 +15,17 @@ mod win11_chrome;
 mod worker;
 
 use audio_studio::{AudioStudioAction, AudioStudioContext, AudioStudioState, paint_audio_studio};
+use ddc_monitor::{DdcCommand, DdcEvent, DdcMonitorWorker, VcpCodeRegistry};
+use diagnostics_view::{
+    DiagnosticsAction, DiagnosticsContext, DiagnosticsState, paint_diagnostics_view,
+    parse_drift_health_output,
+};
+use display_view::{DisplayAction, DisplayState, paint_display_view};
 use eframe::egui;
 use home::{HomeAction, HomeContext, paint_home_cockpit};
-use layout::{
-    ObsidianPalette, ResponsiveSpec, paint_clipped_card, responsive_body, split_columns, split_rows,
-};
+use layout::ResponsiveSpec;
 use max5s_dsp::autoeq::parse_autoeq_txt;
+use max5s_ipc::profile_io::PortableProfile;
 use max5s_ipc::{
     AudioAutomationConfig, IpcRequest, IpcResponse, OverdriveProfile, OverdriveTelemetry,
 };
@@ -29,13 +36,14 @@ use overlays::{
 };
 use shell::{AppRoute, ShellAction, ShellSettings, paint_footer, paint_sidebar, paint_top_bar};
 use std::process::Command;
-use theme::{ModeAccent, StudioTheme, font_eyebrow, font_mono_metric};
-use tuf_v6::{obsidian_panel, section_header};
+use theme::{ModeAccent, StudioTheme, font_eyebrow};
 use worker::{UiWorker, WorkerResult};
 
 struct Max5sApp {
     route: AppRoute,
     audio_studio: AudioStudioState,
+    display_state: DisplayState,
+    diagnostics_state: DiagnosticsState,
     state: HeadphoneState,
     hfp_locked_stereo: bool,
     apo_bound: bool,
@@ -56,13 +64,23 @@ struct Max5sApp {
     rollback_modal_open: bool,
     last_font_scale: f32,
     worker: UiWorker,
+    ddc_worker: DdcMonitorWorker,
     _tray_guard: dwm_tray::TrayIconGuard,
 }
 
 impl Max5sApp {
     fn new(start_minimized: bool, ctx: Option<egui::Context>) -> Self {
-        let worker = UiWorker::spawn(ctx);
+        let worker = UiWorker::spawn(ctx.clone());
         worker.send_ipc("Startup Sync", IpcRequest::GetSnapshot, false);
+        worker.run_compliance_check();
+
+        let vcp_registry = VcpCodeRegistry::load_default();
+        let display_state = DisplayState {
+            vcp_registry: vcp_registry.clone(),
+            ..Default::default()
+        };
+        let ddc_worker = DdcMonitorWorker::spawn(ctx, vcp_registry);
+        ddc_worker.send(DdcCommand::Probe);
 
         let mut log = ActivityLog::default();
         log.push(
@@ -74,6 +92,8 @@ impl Max5sApp {
         Self {
             route: AppRoute::Home,
             audio_studio: AudioStudioState::default(),
+            display_state,
+            diagnostics_state: DiagnosticsState::default(),
             state: HeadphoneState::default(),
             hfp_locked_stereo: false,
             apo_bound: false,
@@ -97,6 +117,7 @@ impl Max5sApp {
             rollback_modal_open: false,
             last_font_scale: 1.0,
             worker,
+            ddc_worker,
             _tray_guard: dwm_tray::TrayIconGuard::spawn(),
         }
     }
@@ -191,6 +212,9 @@ impl Max5sApp {
                     if label.contains("Calibration") {
                         self.audio_studio.parse_calibration_output(&output);
                     }
+                    if label == "Drift Health Check" || label == "Heal Stack" {
+                        self.diagnostics_state.drift = parse_drift_health_output(&output);
+                    }
                     self.diag_output = output;
                     let sev = if success {
                         LogSeverity::Ack
@@ -205,6 +229,191 @@ impl Max5sApp {
                     self.log.push(sev, label.clone(), detail);
                     self.toasts.push(sev, label, detail);
                 }
+                WorkerResult::Compliance(comp) => {
+                    self.diagnostics_state.compliance = comp;
+                    self.log.push(
+                        LogSeverity::Ack,
+                        "Attestation",
+                        "Refreshed Win11 Secure Boot / HVCI / Vanguard status",
+                    );
+                }
+            }
+        }
+
+        for ddc_ev in self.ddc_worker.poll_events() {
+            match ddc_ev {
+                DdcEvent::Snapshot(snap) => {
+                    let msg = snap.short_home_summary();
+                    self.display_state.sync_from_snapshot(snap);
+                    self.log.push(LogSeverity::Ack, "DDC/CI Probe", msg);
+                }
+                DdcEvent::WriteComplete { label, result } => match result {
+                    Ok(()) => {
+                        let msg = format!("{label}: Applied via Session-1 I2C");
+                        self.display_state.last_status = msg.clone();
+                        self.log.push(LogSeverity::Ack, label, msg);
+                    }
+                    Err(err) => {
+                        self.display_state.last_status = err.clone();
+                        self.log.push(LogSeverity::Warn, label.clone(), err.clone());
+                        self.toasts.push(LogSeverity::Warn, label, err);
+                    }
+                },
+            }
+        }
+    }
+
+    fn apply_portable_profile(&mut self, prof: &PortableProfile) {
+        self.send_req(
+            "Import Overdrive",
+            IpcRequest::SetOverdriveProfile(prof.overdrive),
+            false,
+        );
+        self.send_req(
+            "Import Drive",
+            IpcRequest::SetAcousticDriveDb(prof.acoustic_drive_db),
+            true,
+        );
+        self.display_state.brightness_draft = prof.monitor_brightness as f32;
+        self.display_state.contrast_draft = prof.monitor_contrast as f32;
+        self.ddc_worker
+            .send(DdcCommand::SetBrightnessImmediate(prof.monitor_brightness));
+        self.ddc_worker
+            .send(DdcCommand::SetContrastImmediate(prof.monitor_contrast));
+        let msg = format!(
+            "Applied '{}' ({:?}, {:+.1} dB, Display {}%/{}%)",
+            prof.name,
+            prof.overdrive,
+            prof.acoustic_drive_db,
+            prof.monitor_brightness,
+            prof.monitor_contrast
+        );
+        self.log
+            .push(LogSeverity::Ack, "Profile Import", msg.clone());
+        self.toasts.push(LogSeverity::Ack, "Profile Applied", msg);
+    }
+
+    fn dispatch_display_actions(&mut self, actions: Vec<DisplayAction>) {
+        for act in actions {
+            match act {
+                DisplayAction::ProbeMonitors => self.ddc_worker.send(DdcCommand::Probe),
+                DisplayAction::SetBrightnessDebounced(v) => {
+                    self.ddc_worker.send(DdcCommand::SetBrightnessDebounced(v));
+                }
+                DisplayAction::SetContrastDebounced(v) => {
+                    self.ddc_worker.send(DdcCommand::SetContrastDebounced(v));
+                }
+                DisplayAction::SetColorPreset(v) => {
+                    self.ddc_worker.send(DdcCommand::SetColorPreset(v));
+                }
+                DisplayAction::SetDisplayMode(v) => {
+                    self.ddc_worker.send(DdcCommand::SetDisplayMode(v));
+                }
+                DisplayAction::ApplyMatchProfile(prof) => {
+                    self.ddc_worker.send(DdcCommand::ApplyProfile(prof));
+                }
+            }
+        }
+    }
+
+    fn dispatch_diagnostics_actions(&mut self, actions: Vec<DiagnosticsAction>) {
+        for act in actions {
+            match act {
+                DiagnosticsAction::RunHealthCheck => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    self.worker.run_svc_cli_owned(
+                        "Drift Health Check",
+                        vec!["--journal".into(), j, "health-check".into()],
+                    );
+                }
+                DiagnosticsAction::HealStack => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    self.worker.run_svc_cli_owned(
+                        "Heal Stack",
+                        vec!["--journal".into(), j, "heal".into()],
+                    );
+                }
+                DiagnosticsAction::ExportSanitizedDiagnostics => {
+                    let out_path = dwm_tray::resolve_diagnostics_export_path();
+                    if let Some(parent) = out_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    let out_str = out_path.to_string_lossy().into_owned();
+                    self.diagnostics_state.last_export_path = out_str.clone();
+                    self.worker.run_svc_cli_owned(
+                        "Export Diagnostics",
+                        vec![
+                            "--journal".into(),
+                            j,
+                            "export-diagnostics".into(),
+                            "--out".into(),
+                            out_str,
+                        ],
+                    );
+                }
+                DiagnosticsAction::ExportPortableProfile(prof) => {
+                    let dir = dwm_tray::resolve_profiles_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let safe_stem: String = prof
+                        .name
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let file_path = dir.join(format!("{safe_stem}.tufprofile.json"));
+                    match serde_json::to_string_pretty(&prof)
+                        .map_err(|e| e.to_string())
+                        .and_then(|json| {
+                            std::fs::write(&file_path, json).map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => {
+                            let msg = format!("Exported {}", file_path.display());
+                            self.diagnostics_state.profile_feedback = msg.clone();
+                            self.log
+                                .push(LogSeverity::Ack, "Profile Export", msg.clone());
+                            self.toasts.push(LogSeverity::Ack, "Profile Exported", msg);
+                        }
+                        Err(e) => {
+                            self.diagnostics_state.profile_feedback = format!("Export failed: {e}");
+                            self.log.push(LogSeverity::Error, "Profile Export", e);
+                        }
+                    }
+                }
+                DiagnosticsAction::ImportPortableProfile(prof) => {
+                    self.apply_portable_profile(&prof);
+                }
+                DiagnosticsAction::RunComplianceCheck => self.worker.run_compliance_check(),
+                DiagnosticsAction::SetHfpStereoLock(en) => {
+                    self.send_req("HFP Stereo Lock", IpcRequest::SetHfpStereoLock(en), false);
+                }
+                DiagnosticsAction::RunAx210Check => {
+                    self.worker
+                        .run_svc_cli("AX210 Radio Check", &["ax210-check"]);
+                }
+                DiagnosticsAction::RunApoStatus => {
+                    self.worker.run_svc_cli("APO Status", &["apo-status"]);
+                }
+                DiagnosticsAction::RunAdminCli { label, args } => {
+                    let j = dwm_tray::resolve_journal_path()
+                        .to_string_lossy()
+                        .into_owned();
+                    let mut full_args = vec!["--journal".to_string(), j];
+                    full_args.extend(args.iter().map(|s| (*s).to_string()));
+                    self.worker.run_svc_cli_owned(label, full_args);
+                }
+                DiagnosticsAction::OpenRollbackModal => self.rollback_modal_open = true,
             }
         }
     }
@@ -318,24 +527,46 @@ impl eframe::App for Max5sApp {
                 if let Some(path) = file.path
                     && let Ok(text) = std::fs::read_to_string(&path)
                 {
-                    let parsed = parse_autoeq_txt(&text);
-                    *self.audio_studio.active_bands_mut() = parsed.bands;
-                    self.audio_studio.active_preset_name = "Custom AutoEQ".to_string();
-                    self.audio_studio.autoeq_paste = text;
-                    let msg = format!(
-                        "Loaded {} ({} bands, Preamp {:.1} dB)",
-                        path.display(),
-                        parsed.active_count,
-                        parsed.preamp_db
-                    );
-                    self.send_req(
-                        "Apply AutoEQ",
-                        IpcRequest::ApplyHostEq(Box::new(self.audio_studio.to_host_eq_config())),
-                        true,
-                    );
-                    self.log
-                        .push(LogSeverity::Ack, "AutoEQ Import", msg.clone());
-                    self.toasts.push(LogSeverity::Ack, "AutoEQ Imported", msg);
+                    if path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".tufprofile.json"))
+                    {
+                        match PortableProfile::from_json_sanitized(&text) {
+                            Ok(prof) => {
+                                self.diagnostics_state.profile_name = prof.name.clone();
+                                self.diagnostics_state.profile_json_buf = text;
+                                self.apply_portable_profile(&prof);
+                            }
+                            Err(err) => {
+                                self.log
+                                    .push(LogSeverity::Warn, "Profile Import", err.clone());
+                                self.toasts
+                                    .push(LogSeverity::Warn, "Invalid Profile JSON", err);
+                            }
+                        }
+                    } else {
+                        let parsed = parse_autoeq_txt(&text);
+                        *self.audio_studio.active_bands_mut() = parsed.bands;
+                        self.audio_studio.active_preset_name = "Custom AutoEQ".to_string();
+                        self.audio_studio.autoeq_paste = text;
+                        let msg = format!(
+                            "Loaded {} ({} bands, Preamp {:.1} dB)",
+                            path.display(),
+                            parsed.active_count,
+                            parsed.preamp_db
+                        );
+                        self.send_req(
+                            "Apply AutoEQ",
+                            IpcRequest::ApplyHostEq(Box::new(
+                                self.audio_studio.to_host_eq_config(),
+                            )),
+                            true,
+                        );
+                        self.log
+                            .push(LogSeverity::Ack, "AutoEQ Import", msg.clone());
+                        self.toasts.push(LogSeverity::Ack, "AutoEQ Imported", msg);
+                    }
                 }
             }
         }
@@ -384,11 +615,16 @@ impl eframe::App for Max5sApp {
         }
 
         let mut audio_actions = Vec::new();
+        let mut display_actions = Vec::new();
+        let mut diagnostics_actions = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(StudioTheme::BG_CANVAS))
             .show(ctx, |ui| match self.route {
                 AppRoute::Home => {
                     let peak_slice = &self.peak_history[..self.peak_history_len];
+                    let display_summary = self.display_state.snapshot.short_home_summary();
+                    let display_online = self.display_state.snapshot.any_ddc_ready();
+                    let display_hdr_locked = self.display_state.snapshot.hdr_active;
                     let data = HomeContext {
                         headphone: &self.state,
                         overdrive: &self.overdrive,
@@ -398,6 +634,9 @@ impl eframe::App for Max5sApp {
                         verified_write_opcodes: self.verified_write_opcodes,
                         service_online: self.service_online,
                         peak_history: peak_slice,
+                        display_summary: &display_summary,
+                        display_online,
+                        display_hdr_locked,
                     };
                     if let Some(home_act) = paint_home_cockpit(ui, spec, &data) {
                         match home_act {
@@ -428,8 +667,31 @@ impl eframe::App for Max5sApp {
                     };
                     audio_actions = paint_audio_studio(ui, spec, &mut self.audio_studio, &data);
                 }
-                AppRoute::Display => self.ui_display_ddc(ui, spec),
-                AppRoute::Diagnostics => self.ui_diagnostics(ui, spec),
+                AppRoute::Display => {
+                    display_actions = paint_display_view(ui, spec, &mut self.display_state);
+                }
+                AppRoute::Diagnostics => {
+                    let monitor_brightness = self
+                        .display_state
+                        .brightness_draft
+                        .round()
+                        .clamp(0.0, 100.0) as u32;
+                    let monitor_contrast =
+                        self.display_state.contrast_draft.round().clamp(0.0, 100.0) as u32;
+                    let data = DiagnosticsContext {
+                        hfp_locked_stereo: self.hfp_locked_stereo,
+                        apo_bound: self.apo_bound,
+                        apo_heartbeat: self.apo_heartbeat,
+                        verified_write_opcodes: self.verified_write_opcodes,
+                        service_online: self.service_online,
+                        overdrive: &self.overdrive,
+                        diag_output: &self.diag_output,
+                        monitor_brightness,
+                        monitor_contrast,
+                    };
+                    diagnostics_actions =
+                        paint_diagnostics_view(ui, spec, &mut self.diagnostics_state, &data);
+                }
             });
 
         for act in audio_actions {
@@ -484,6 +746,8 @@ impl eframe::App for Max5sApp {
                 }
             }
         }
+        self.dispatch_display_actions(display_actions);
+        self.dispatch_diagnostics_actions(diagnostics_actions);
 
         // Glowing Amber AutoEQ .txt Drag-and-Drop Overlay
         if hovering_file {
@@ -509,7 +773,7 @@ impl eframe::App for Max5sApp {
                     painter.text(
                         box_r.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Drop AutoEQ / Equalizer APO .txt File to Apply Live 16-Band PEQ",
+                        "Drop AutoEQ / Equalizer APO .txt or .tufprofile.json to Apply Live",
                         font_eyebrow(spec.font_scale * 1.1),
                         StudioTheme::AMBER_BRIGHT,
                     );
@@ -536,87 +800,6 @@ impl eframe::App for Max5sApp {
         for act in pending_actions {
             self.handle_shell_action(ctx, frame, spec, act);
         }
-    }
-}
-
-impl Max5sApp {
-    fn ui_display_ddc(&mut self, ui: &mut egui::Ui, spec: ResponsiveSpec) {
-        responsive_body(ui, 420.0, spec, |ui, area| {
-            let _ = obsidian_panel(ui, area, |ui| {
-                section_header(ui, "Display Control (Session-1 DDC/CI)", spec.font_scale);
-                ui.add_space(8.0);
-                ui.label(
-                    "All dxva2.dll VCP I2C operations run on the dedicated Session-1 worker thread (50 ms pacing, never inside Max5sStudioSvc).",
-                );
-                ui.add_space(8.0);
-                ui.colored_label(
-                    StudioTheme::TEXT_MUTED,
-                    "Full debounced Brightness/Contrast, HDR guard, and AOC 24G50Z VCP profile controls wire in Phase F4.",
-                );
-            });
-        });
-    }
-
-    fn ui_diagnostics(&mut self, ui: &mut egui::Ui, spec: ResponsiveSpec) {
-        responsive_body(ui, 480.0, spec, |ui, area| {
-            let cols = if spec.two_col {
-                split_columns(area, &[0.50, 0.50], spec.gap)
-            } else {
-                split_rows(area, &[0.50, 0.50], spec.gap)
-            };
-            if cols.len() < 2 {
-                return;
-            }
-
-            let mut action: Option<&'static str> = None;
-            paint_clipped_card(ui, cols[0], "STACK HEALTH & COMPLIANCE", |ui| {
-                ui.label("Audio loopback calibration and AX210 RF checks live in Audio Studio -> Calibration & Diagnostics.");
-                ui.label(
-                    egui::RichText::new(format!(
-                        "HFP Stereo-Lock: {} | APO Bound: {} | Heartbeat: {}",
-                        self.hfp_locked_stereo, self.apo_bound, self.apo_heartbeat
-                    ))
-                    .font(font_mono_metric(spec.font_scale)),
-                );
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Drift Health Check").clicked() {
-                        action = Some("health");
-                    }
-                    if ui.button("Heal Stack").clicked() {
-                        action = Some("heal");
-                    }
-                });
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.diag_output)
-                            .font(egui::FontId::monospace(11.0))
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-            });
-
-            paint_clipped_card(ui, cols[1], "EMERGENCY RECOVERY", |ui| {
-                if ui.button("Force Rollback...").clicked() {
-                    action = Some("restore");
-                }
-                ui.add_space(8.0);
-                ui.colored_label(
-                    ObsidianPalette::MUTED,
-                    "Force Rollback opens a confirmation modal before reversing FxProperties, HFP Stereo-Lock, AVRCP, AX210 USB sleep, and MMCSS atomically.",
-                );
-            });
-
-            match action {
-                Some("health") => self
-                    .worker
-                    .run_svc_cli("Drift Health Check", &["health-check"]),
-                Some("heal") => self.worker.run_svc_cli("Heal Stack", &["heal"]),
-                Some("restore") => self.rollback_modal_open = true,
-                _ => {}
-            }
-        });
     }
 }
 

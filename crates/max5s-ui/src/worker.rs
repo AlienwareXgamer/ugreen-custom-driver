@@ -1,9 +1,21 @@
 use crate::{dwm_tray, ipc_client};
 use eframe::egui;
-use max5s_ipc::{IpcRequest, IpcResponse};
+use max5s_ipc::{INSTALL_DIR, IpcRequest, IpcResponse};
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComplianceSnapshot {
+    pub checked: bool,
+    pub secure_boot_enabled: Option<bool>,
+    pub testsigning_on: Option<bool>,
+    pub hvci_enabled: Option<bool>,
+    pub unsigned_sys_count: usize,
+    pub apo_dll_present: bool,
+    pub vanguard_status: String,
+}
 
 pub enum WorkerTask {
     Ipc {
@@ -15,6 +27,7 @@ pub enum WorkerTask {
         label: String,
         args: Vec<String>,
     },
+    RunComplianceCheck,
     Shutdown,
 }
 
@@ -28,10 +41,11 @@ pub enum WorkerResult {
         success: bool,
         output: String,
     },
+    Compliance(ComplianceSnapshot),
 }
 
-/// Non-blocking background worker executing Named Pipe IPC and `max5s-svc.exe` CLI tasks
-/// off the `egui` render thread, waking the UI exactly once per completed response (`0 Hz` idle).
+/// Non-blocking background worker executing Named Pipe IPC, `max5s-svc.exe` CLI tasks,
+/// and read-only OS attestation checks off the `egui` render thread (`0 Hz` idle).
 pub struct UiWorker {
     tx: Sender<WorkerTask>,
     rx: Receiver<WorkerResult>,
@@ -89,6 +103,13 @@ impl UiWorker {
                             c.request_repaint();
                         }
                     }
+                    WorkerTask::RunComplianceCheck => {
+                        let comp = collect_compliance_snapshot();
+                        let _ = res_tx.send(WorkerResult::Compliance(comp));
+                        if let Some(ref c) = ctx {
+                            c.request_repaint();
+                        }
+                    }
                 }
             }
         });
@@ -109,10 +130,18 @@ impl UiWorker {
     }
 
     pub fn run_svc_cli(&self, label: impl Into<String>, args: &[&str]) {
+        self.run_svc_cli_owned(label, args.iter().map(|s| (*s).to_string()).collect());
+    }
+
+    pub fn run_svc_cli_owned(&self, label: impl Into<String>, args: Vec<String>) {
         let _ = self.tx.send(WorkerTask::RunSvcCli {
             label: label.into(),
-            args: args.iter().map(|s| (*s).to_string()).collect(),
+            args,
         });
+    }
+
+    pub fn run_compliance_check(&self) {
+        let _ = self.tx.send(WorkerTask::RunComplianceCheck);
     }
 
     pub fn poll_results(&self) -> Vec<WorkerResult> {
@@ -133,6 +162,138 @@ impl Drop for UiWorker {
     }
 }
 
+/// Parses `reg.exe query ... /v <value_name>` output into `Some(bool)` without panics.
+pub fn parse_reg_dword_bool(output: &str, value_name: &str) -> Option<bool> {
+    for line in output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() >= 3
+            && tokens[0].eq_ignore_ascii_case(value_name)
+            && tokens[1].eq_ignore_ascii_case("REG_DWORD")
+        {
+            let raw = tokens[2].trim();
+            let parsed =
+                if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    raw.parse::<u32>().ok()
+                };
+            if let Some(val) = parsed {
+                return Some(val != 0);
+            }
+        }
+    }
+    None
+}
+
+fn collect_compliance_snapshot() -> ComplianceSnapshot {
+    let secure_boot_enabled = query_reg_dword_bool(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State",
+        "UEFISecureBootEnabled",
+    );
+    let testsigning_on = query_testsigning_on();
+    let hvci_enabled = query_reg_dword_bool(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+        "Enabled",
+    );
+
+    let install_path = Path::new(INSTALL_DIR);
+    let mut unsigned_sys_count = 0usize;
+    if let Ok(entries) = std::fs::read_dir(install_path) {
+        for entry in entries.flatten() {
+            if entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("sys"))
+            {
+                unsigned_sys_count += 1;
+            }
+        }
+    }
+    let apo_dll_present = install_path.join("max5s_eq_apo.dll").is_file();
+    let vanguard_status = query_vanguard_status();
+
+    ComplianceSnapshot {
+        checked: true,
+        secure_boot_enabled,
+        testsigning_on,
+        hvci_enabled,
+        unsigned_sys_count,
+        apo_dll_present,
+        vanguard_status,
+    }
+}
+
+#[cfg(windows)]
+fn query_reg_dword_bool(key: &str, value_name: &str) -> Option<bool> {
+    let out = Command::new("reg.exe")
+        .args(["query", key, "/v", value_name])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_reg_dword_bool(&text, value_name)
+}
+
+#[cfg(not(windows))]
+fn query_reg_dword_bool(_key: &str, _value_name: &str) -> Option<bool> {
+    None
+}
+
+#[cfg(windows)]
+fn query_testsigning_on() -> Option<bool> {
+    let out = Command::new("reg.exe")
+        .args([
+            "query",
+            r"HKLM\SYSTEM\CurrentControlSet\Control",
+            "/v",
+            "SystemStartOptions",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    if text.contains("REG_SZ") {
+        Some(text.to_ascii_uppercase().contains("TESTSIGNING"))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn query_testsigning_on() -> Option<bool> {
+    None
+}
+
+#[cfg(windows)]
+fn query_vanguard_status() -> String {
+    let Ok(out) = Command::new("sc.exe").args(["query", "vgk"]).output() else {
+        return "Query Unavailable".to_string();
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_ascii_uppercase();
+    if text.contains("RUNNING") {
+        "Running (vgk.sys)".to_string()
+    } else if text.contains("STOPPED") {
+        "Stopped (Installed)".to_string()
+    } else {
+        "Not Installed".to_string()
+    }
+}
+
+#[cfg(not(windows))]
+fn query_vanguard_status() -> String {
+    "Windows Only".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +303,20 @@ mod tests {
         let w = UiWorker::spawn(None);
         assert!(w.poll_results().is_empty());
         drop(w);
+    }
+
+    #[test]
+    fn reg_dword_parser_handles_hex_and_missing_values() {
+        let sample_on = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State\r\n    UEFISecureBootEnabled    REG_DWORD    0x1\r\n";
+        assert_eq!(
+            parse_reg_dword_bool(sample_on, "UEFISecureBootEnabled"),
+            Some(true)
+        );
+        let sample_off = "    Enabled    REG_DWORD    0x0\r\n";
+        assert_eq!(parse_reg_dword_bool(sample_off, "Enabled"), Some(false));
+        assert_eq!(
+            parse_reg_dword_bool("ERROR: unable to find", "Enabled"),
+            None
+        );
     }
 }

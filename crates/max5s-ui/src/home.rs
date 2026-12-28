@@ -30,6 +30,9 @@ pub struct HomeContext<'a> {
     pub verified_write_opcodes: usize,
     pub service_online: bool,
     pub peak_history: &'a [f32],
+    pub display_summary: &'a str,
+    pub display_online: bool,
+    pub display_hdr_locked: bool,
 }
 
 /// Zero-clip asymmetric `Home` Studio Cockpit using deterministic `Rect` partitions across all 4 tiers.
@@ -301,9 +304,13 @@ fn paint_devices_panel(
         if option_tile(
             ui,
             "Display (DDC/CI)",
-            "Session-1 I2C · Brightness & Contrast",
-            false,
-            StudioTheme::SKY,
+            data.display_summary,
+            data.display_online,
+            if data.display_hdr_locked {
+                StudioTheme::AMBER
+            } else {
+                StudioTheme::SKY
+            },
             tiles[1],
             spec.font_scale,
         )
@@ -659,6 +666,9 @@ mod tests {
             verified_write_opcodes: 0,
             service_online: true,
             peak_history: &history,
+            display_summary: "Bright 75% · Contrast 50%",
+            display_online: true,
+            display_hdr_locked: false,
         };
 
         for (w, h) in [
