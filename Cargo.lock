@@ -1391,6 +1391,7 @@ name = "max5s-ipc"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "max5s-dsp",
  "max5s-proto",
  "proptest",
  "serde",
