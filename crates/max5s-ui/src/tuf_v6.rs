@@ -541,8 +541,9 @@ pub fn underlined_subtabs<T: Copy + PartialEq>(
     font_scale: f32,
 ) -> Option<T> {
     let mut picked = None;
+    let avail_w = ui.available_width();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+        ui.spacing_mut().item_spacing.x = if avail_w < 540.0 { 10.0 } else { 18.0 };
         for &(label, val) in tabs {
             let active = current == val;
             let font = font_card_title(font_scale);

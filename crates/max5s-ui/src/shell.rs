@@ -1,7 +1,7 @@
 use crate::layout::{ResponsiveSpec, ResponsiveTier};
 use crate::theme::{
-    BadgeTone, StudioTheme, font_body, font_card_title, font_micro, font_mono_metric,
-    font_route_title,
+    BadgeTone, MetricTextCache, StudioTheme, font_body, font_card_title, font_micro,
+    font_mono_metric, font_route_title,
 };
 use crate::tuf_v6::{
     meta_badge, paint_triple_slash, pill_toggle, sidebar_nav_item, status_dot_pill,
@@ -58,6 +58,8 @@ pub struct ShellSettings {
     pub manual_sidebar_collapsed: Option<bool>,
     pub settings_open: bool,
     pub transport_popover_open: bool,
+    pub footer_hb_cache: MetricTextCache,
+    pub sidebar_log_cache: MetricTextCache,
 }
 
 impl Default for ShellSettings {
@@ -69,6 +71,8 @@ impl Default for ShellSettings {
             manual_sidebar_collapsed: None,
             settings_open: false,
             transport_popover_open: false,
+            footer_hb_cache: MetricTextCache::default(),
+            sidebar_log_cache: MetricTextCache::default(),
         }
     }
 }
@@ -113,6 +117,7 @@ pub fn paint_sidebar(
     warn_count: usize,
     log_count: usize,
     accent: Color32,
+    settings: &mut ShellSettings,
 ) -> Option<ShellAction> {
     let mut action = None;
     let collapsed = spec.sidebar_collapsed;
@@ -295,18 +300,25 @@ pub fn paint_sidebar(
             ui.add_space(5.0);
 
             // 2. Activity Log (with compact ! N badge -> opens slide-over drawer)
-            let log_text = if collapsed {
-                egui_phosphor::regular::SCROLL.to_string()
-            } else if warn_count > 0 {
-                format!(
-                    "{}  Activity ({log_count})  ! {warn_count}",
-                    egui_phosphor::regular::SCROLL
-                )
+            let log_key = ((log_count as u64) << 16) | (warn_count as u64);
+            let log_text: &str = if collapsed {
+                egui_phosphor::regular::SCROLL
             } else {
-                format!(
-                    "{}  Activity Log ({log_count})",
-                    egui_phosphor::regular::SCROLL
-                )
+                settings
+                    .sidebar_log_cache
+                    .format_if_changed(log_key, warn_count as u64, || {
+                        if warn_count > 0 {
+                            format!(
+                                "{}  Activity ({log_count})  ! {warn_count}",
+                                egui_phosphor::regular::SCROLL
+                            )
+                        } else {
+                            format!(
+                                "{}  Activity Log ({log_count})",
+                                egui_phosphor::regular::SCROLL
+                            )
+                        }
+                    })
             };
             let log_col = if warn_count > 0 {
                 StudioTheme::AMBER_BRIGHT
@@ -685,6 +697,7 @@ pub fn paint_footer(
     verified_write_opcodes: usize,
     apo_heartbeat: u64,
     service_online: bool,
+    settings: &mut ShellSettings,
 ) -> Option<ShellAction> {
     let mut action = None;
 
@@ -697,13 +710,28 @@ pub fn paint_footer(
                 .inner_margin(egui::Margin::symmetric(14, 3)),
         )
         .show(ctx, |ui| {
+            let narrow = ui.available_width() < 560.0;
             ui.horizontal_centered(|ui| {
                 let (pill_col, pill_txt) = if !service_online {
-                    (StudioTheme::ROSE, "Max5sStudioSvc Offline")
+                    (
+                        StudioTheme::ROSE,
+                        if narrow {
+                            "Svc Offline"
+                        } else {
+                            "Max5sStudioSvc Offline"
+                        },
+                    )
                 } else if verified_write_opcodes > 0 {
                     (StudioTheme::EMERALD, "Auto-LDAC Armed")
                 } else {
-                    (StudioTheme::AMBER, "Write Lock Active (0 Verified Opcodes)")
+                    (
+                        StudioTheme::AMBER,
+                        if narrow {
+                            "Write-Locked"
+                        } else {
+                            "Write Lock Active (0 Verified Opcodes)"
+                        },
+                    )
                 };
                 if status_dot_pill(ui, pill_col, pill_txt, spec.font_scale * 0.92)
                     .on_hover_text("Click to inspect Activity Log")
@@ -713,14 +741,21 @@ pub fn paint_footer(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new("glow iGPU · 0 Hz Idle")
-                            .font(font_micro(spec.font_scale))
-                            .color(StudioTheme::TEXT_MUTED),
+                    if !narrow {
+                        ui.label(
+                            egui::RichText::new("glow iGPU · 0 Hz Idle")
+                                .font(font_micro(spec.font_scale))
+                                .color(StudioTheme::TEXT_MUTED),
+                        );
+                        ui.separator();
+                    }
+                    let hb_txt = settings.footer_hb_cache.format_if_changed(
+                        apo_heartbeat,
+                        apo_heartbeat,
+                        || format!("APO HB: {apo_heartbeat}"),
                     );
-                    ui.separator();
                     ui.label(
-                        egui::RichText::new(format!("APO HB: {apo_heartbeat}"))
+                        egui::RichText::new(hb_txt)
                             .font(font_mono_metric(spec.font_scale * 0.88))
                             .color(if apo_heartbeat > 0 {
                                 StudioTheme::EMERALD

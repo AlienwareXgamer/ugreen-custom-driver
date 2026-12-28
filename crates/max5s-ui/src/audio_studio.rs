@@ -4,7 +4,8 @@ use crate::layout::{
     split_cols_array, split_rows_array,
 };
 use crate::theme::{
-    BadgeTone, ModeAccent, StudioTheme, font_body, font_hero_kpi, font_micro, font_mono_metric,
+    BadgeTone, MetricTextCache, ModeAccent, StudioTheme, font_body, font_hero_kpi, font_micro,
+    font_mono_metric,
 };
 use crate::tuf_v6::{
     filled_slider_row, meta_badge, obsidian_panel, operating_mode_tile, pill_toggle,
@@ -42,6 +43,40 @@ pub const GRAPHIC_10_FREQS_HZ: [f64; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 
+const GRAPHIC_10_LABELS: [&str; 10] = [
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+];
+
+const BAND_NUMBER_LABELS: [&str; MAX_BANDS] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
+const BODE_DB_TICKS: [(f32, &str); 5] = [
+    (-12.0, "-12"),
+    (-6.0, "-6"),
+    (0.0, "0"),
+    (6.0, "+6"),
+    (12.0, "+12"),
+];
+
+const ONBOARD_BAND_LABELS: [&str; 8] = [
+    "65Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct AudioStudioTextCache {
+    pub usbc_ribbon: MetricTextCache,
+    pub battery: MetricTextCache,
+    pub apo_badge: MetricTextCache,
+    pub auto_preamp: MetricTextCache,
+    pub fader_gains: [MetricTextCache; 10],
+    pub loudness_shelves: MetricTextCache,
+    pub usbc_od: MetricTextCache,
+    pub clip_badge: MetricTextCache,
+    pub loopback_dev: MetricTextCache,
+    pub loopback_meta: MetricTextCache,
+}
+
 const BUTTON_ACTIONS: &[(u8, &str)] = &[
     (0, "Play / Pause"),
     (1, "Next Track"),
@@ -76,6 +111,7 @@ pub struct AudioStudioState {
     pub loopback_limiter_pumping: bool,
     pub loopback_nan_faults: u64,
     pub show_loopback_overlay: bool,
+    pub text_cache: AudioStudioTextCache,
 }
 
 impl Default for AudioStudioState {
@@ -105,6 +141,7 @@ impl Default for AudioStudioState {
             loopback_limiter_pumping: false,
             loopback_nan_faults: 0,
             show_loopback_overlay: true,
+            text_cache: AudioStudioTextCache::default(),
         }
     }
 }
@@ -223,6 +260,7 @@ pub enum AudioStudioAction {
 }
 
 pub struct AudioStudioContext<'a> {
+    pub telemetry_rev: u64,
     pub headphone: &'a HeadphoneState,
     pub overdrive: &'a OverdriveTelemetry,
     pub automation: &'a AudioAutomationConfig,
@@ -349,8 +387,8 @@ pub fn paint_audio_studio(
     };
 
     responsive_body(ui, min_h, spec, |ui, area| {
-        let ribbon_h = if matches!(spec.tier, ResponsiveTier::Compact) {
-            88.0
+        let ribbon_h = if matches!(spec.tier, ResponsiveTier::Compact) || area.width() < 740.0 {
+            92.0
         } else {
             62.0
         };
@@ -408,120 +446,173 @@ fn paint_telemetry_ribbon(
     actions: &mut Vec<AudioStudioAction>,
 ) {
     let _ = obsidian_panel(ui, rect, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let (icon_r, _) = ui.allocate_exact_size(Vec2::new(38.0, 38.0), Sense::hover());
-            let anc_lvl = match data.headphone.anc_mode {
-                AncMode::Manual(l) => Some(l),
-                _ => None,
-            };
-            max5s_hero_headphone_visual(
-                ui,
-                icon_r,
-                anc_lvl,
-                data.headphone.ldac_enabled,
-                data.overdrive.profile != OverdriveProfile::OffStock,
-            );
-
-            egui::ComboBox::from_id_salt("studio_device_profile")
-                .selected_text(&st.device_profile)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut st.device_profile,
-                        "UGREEN Studio Max5s (HP208)".to_string(),
-                        "UGREEN Studio Max5s (HP208)",
-                    );
-                    ui.selectable_value(
-                        &mut st.device_profile,
-                        "UGREEN HiTune Max5c (HP203)".to_string(),
-                        "UGREEN HiTune Max5c (HP203)",
-                    );
+        let inner = ui.available_rect_before_wrap();
+        let two_rows = rect.height() >= 82.0 || inner.width() < 700.0;
+        if two_rows {
+            let rows = split_rows_array(inner, [0.50, 0.50], 4.0);
+            let _ = clipped_region(ui, rows[0], |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint_ribbon_left_status(ui, spec, st, data);
                 });
+            });
+            let _ = clipped_region(ui, rows[1], |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint_ribbon_right_controls(ui, spec, st, accent, actions);
+                });
+            });
+        } else {
+            ui.horizontal_centered(|ui| {
+                paint_ribbon_left_status(ui, spec, st, data);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    paint_ribbon_right_controls(ui, spec, st, accent, actions);
+                });
+            });
+        }
+    });
+}
 
-            match data.headphone.link {
-                TransportLink::Bluetooth if data.headphone.ldac_enabled => {
-                    meta_badge(ui, "LDAC 990K · 3-DH5", BadgeTone::Ack, spec.font_scale);
-                }
-                TransportLink::Bluetooth => {
-                    meta_badge(ui, "BT SBC FALLBACK", BadgeTone::Active, spec.font_scale);
-                }
-                TransportLink::BluetoothLeAudio => {
-                    meta_badge(ui, "LE AUDIO LC3", BadgeTone::Instant, spec.font_scale);
-                }
-                TransportLink::UsbC => {
-                    let lbl = data
-                        .overdrive
-                        .usb_buffer_ms
-                        .map(|m| format!("USB-C · {m:.1} MS"))
-                        .unwrap_or_else(|| "USB-C LOSSLESS".to_string());
-                    meta_badge(ui, &lbl, BadgeTone::Ack, spec.font_scale);
-                }
-                TransportLink::Disconnected => {
-                    meta_badge(ui, "OFFLINE", BadgeTone::Offline, spec.font_scale);
-                }
-            }
+fn paint_ribbon_left_status(
+    ui: &mut egui::Ui,
+    spec: ResponsiveSpec,
+    st: &mut AudioStudioState,
+    data: &AudioStudioContext<'_>,
+) {
+    let (icon_r, _) = ui.allocate_exact_size(Vec2::new(34.0, 34.0), Sense::hover());
+    let anc_lvl = match data.headphone.anc_mode {
+        AncMode::Manual(l) => Some(l),
+        _ => None,
+    };
+    max5s_hero_headphone_visual(
+        ui,
+        icon_r,
+        anc_lvl,
+        data.headphone.ldac_enabled,
+        data.overdrive.profile != OverdriveProfile::OffStock,
+    );
 
-            if let Some(bat) = data.headphone.battery_percent {
-                ui.label(
-                    egui::RichText::new(format!("{bat}%"))
-                        .font(font_mono_metric(spec.font_scale * 0.92))
-                        .color(StudioTheme::EMERALD),
-                );
-            }
+    egui::ComboBox::from_id_salt("studio_device_profile")
+        .selected_text(&st.device_profile)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(
+                &mut st.device_profile,
+                "UGREEN Studio Max5s (HP208)".to_string(),
+                "UGREEN Studio Max5s (HP208)",
+            );
+            ui.selectable_value(
+                &mut st.device_profile,
+                "UGREEN HiTune Max5c (HP203)".to_string(),
+                "UGREEN HiTune Max5c (HP203)",
+            );
+        });
 
-            let apo_lbl = if data.apo_bound {
+    match data.headphone.link {
+        TransportLink::Bluetooth if data.headphone.ldac_enabled => {
+            meta_badge(ui, "LDAC 990K · 3-DH5", BadgeTone::Ack, spec.font_scale);
+        }
+        TransportLink::Bluetooth => {
+            meta_badge(ui, "BT SBC FALLBACK", BadgeTone::Active, spec.font_scale);
+        }
+        TransportLink::BluetoothLeAudio => {
+            meta_badge(ui, "LE AUDIO LC3", BadgeTone::Instant, spec.font_scale);
+        }
+        TransportLink::UsbC => {
+            let ms_bits = data
+                .overdrive
+                .usb_buffer_ms
+                .map(|m| u64::from(m.to_bits()))
+                .unwrap_or(u64::MAX);
+            let lbl =
+                st.text_cache
+                    .usbc_ribbon
+                    .format_if_changed(data.telemetry_rev, ms_bits, || {
+                        data.overdrive
+                            .usb_buffer_ms
+                            .map(|m| format!("USB-C · {m:.1} MS"))
+                            .unwrap_or_else(|| "USB-C LOSSLESS".to_string())
+                    });
+            meta_badge(ui, lbl, BadgeTone::Ack, spec.font_scale);
+        }
+        TransportLink::Disconnected => {
+            meta_badge(ui, "OFFLINE", BadgeTone::Offline, spec.font_scale);
+        }
+    }
+
+    if let Some(bat) = data.headphone.battery_percent {
+        let bat_str =
+            st.text_cache
+                .battery
+                .format_if_changed(data.telemetry_rev, u64::from(bat), || format!("{bat}%"));
+        ui.label(
+            egui::RichText::new(bat_str)
+                .font(font_mono_metric(spec.font_scale * 0.92))
+                .color(StudioTheme::EMERALD),
+        );
+    }
+
+    let apo_bits = (data.apo_heartbeat << 1) | u64::from(data.apo_bound);
+    let apo_lbl = st
+        .text_cache
+        .apo_badge
+        .format_if_changed(data.telemetry_rev, apo_bits, || {
+            if data.apo_bound {
                 format!("APO BOUND · HB {}", data.apo_heartbeat)
             } else {
                 format!("APO UNBOUND · HB {}", data.apo_heartbeat)
-            };
-            meta_badge(
-                ui,
-                &apo_lbl,
-                if data.apo_bound && data.apo_heartbeat > 0 {
-                    BadgeTone::Ack
-                } else if data.apo_bound {
-                    BadgeTone::Instant
-                } else {
-                    BadgeTone::Offline
-                },
-                spec.font_scale,
-            );
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("Restore Audio")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Reset Host PEQ, BS2B, Loudness, Trim & Overdrive to Off/Flat")
-                    .clicked()
-                {
-                    st.apply_builtin_preset("Reference Flat", preset_reference_flat());
-                    st.bs2b = Bs2bPreset::Off;
-                    st.loudness_enabled = false;
-                    st.trim_l_db = 0.0;
-                    st.trim_r_db = 0.0;
-                    actions.push(AudioStudioAction::RestoreAudioScoped);
-                }
-
-                ui.allocate_ui(Vec2::new(205.0, 30.0), |ui| {
-                    if let Some(next_slot) = segmented_bar(
-                        ui,
-                        Id::new("ribbon_ab_compare"),
-                        st.compare_slot,
-                        &[
-                            ("Profile A", CompareSlot::ProfileA),
-                            ("Profile B", CompareSlot::ProfileB),
-                            ("Bypass", CompareSlot::Bypass),
-                        ],
-                        accent,
-                        spec.font_scale,
-                    ) {
-                        st.compare_slot = next_slot;
-                        actions.push(AudioStudioAction::ApplyHostEq(Box::new(
-                            st.to_host_eq_config(),
-                        )));
-                    }
-                });
-            });
+            }
         });
+    meta_badge(
+        ui,
+        apo_lbl,
+        if data.apo_bound && data.apo_heartbeat > 0 {
+            BadgeTone::Ack
+        } else if data.apo_bound {
+            BadgeTone::Instant
+        } else {
+            BadgeTone::Offline
+        },
+        spec.font_scale,
+    );
+}
+
+fn paint_ribbon_right_controls(
+    ui: &mut egui::Ui,
+    spec: ResponsiveSpec,
+    st: &mut AudioStudioState,
+    accent: Color32,
+    actions: &mut Vec<AudioStudioAction>,
+) {
+    if ui
+        .button("Restore Audio")
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Reset Host PEQ, BS2B, Loudness, Trim & Overdrive to Off/Flat")
+        .clicked()
+    {
+        st.apply_builtin_preset("Reference Flat", preset_reference_flat());
+        st.bs2b = Bs2bPreset::Off;
+        st.loudness_enabled = false;
+        st.trim_l_db = 0.0;
+        st.trim_r_db = 0.0;
+        actions.push(AudioStudioAction::RestoreAudioScoped);
+    }
+
+    ui.allocate_ui(Vec2::new(205.0, 28.0), |ui| {
+        if let Some(next_slot) = segmented_bar(
+            ui,
+            Id::new("ribbon_ab_compare"),
+            st.compare_slot,
+            &[
+                ("Profile A", CompareSlot::ProfileA),
+                ("Profile B", CompareSlot::ProfileB),
+                ("Bypass", CompareSlot::Bypass),
+            ],
+            accent,
+            spec.font_scale,
+        ) {
+            st.compare_slot = next_slot;
+            actions.push(AudioStudioAction::ApplyHostEq(Box::new(
+                st.to_host_eq_config(),
+            )));
+        }
     });
 }
 
@@ -636,8 +727,15 @@ fn paint_eq_studio_rack(
                 }
             });
 
+            let preamp_bits = (auto_preamp * 100.0).round() as i64 as u64;
+            let preamp_txt =
+                st.text_cache
+                    .auto_preamp
+                    .format_if_changed(preamp_bits, preamp_bits, || {
+                        format!("Auto-Preamp: {auto_preamp:+.2} dB")
+                    });
             ui.label(
-                egui::RichText::new(format!("Auto-Preamp: {auto_preamp:+.2} dB"))
+                egui::RichText::new(preamp_txt)
                     .font(font_mono_metric(spec.font_scale * 0.92))
                     .color(StudioTheme::SKY),
             );
@@ -759,8 +857,8 @@ fn paint_interactive_bode_canvas(
         );
     }
 
-    // Horizontal dB grid & 0 dB center axis
-    for &db in &[-12.0_f32, -6.0, 0.0, 6.0, 12.0] {
+    // Horizontal dB grid & 0 dB center axis (zero-alloc static labels)
+    for (db, lbl) in BODE_DB_TICKS {
         let y_norm = ((max_db as f32) - db) / ((max_db * 2.0) as f32);
         let y = plot.min.y + y_norm * plot.height();
         let col = if db.abs() < 0.01 {
@@ -775,7 +873,7 @@ fn paint_interactive_bode_canvas(
         painter.text(
             Pos2::new(plot.min.x - 4.0, y),
             Align2::RIGHT_CENTER,
-            format!("{db:+.0}"),
+            lbl,
             font_micro(font_scale * 0.9),
             StudioTheme::TEXT_MUTED,
         );
@@ -864,7 +962,7 @@ fn paint_interactive_bode_canvas(
     let selected = st.selected_band;
     let mut next_selected: Option<usize> = None;
 
-    for idx in 0..MAX_BANDS {
+    for (idx, &band_lbl) in BAND_NUMBER_LABELS.iter().enumerate() {
         let band = &mut st.active_bands_mut()[idx];
         if !band.enabled && idx != selected {
             continue;
@@ -927,7 +1025,7 @@ fn paint_interactive_bode_canvas(
         painter.text(
             pos,
             Align2::CENTER_CENTER,
-            format!("{}", idx + 1),
+            band_lbl,
             font_micro(font_scale * 0.85),
             StudioTheme::TEXT_PRIMARY,
         );
@@ -948,34 +1046,37 @@ fn paint_10band_vertical_faders(
     for (idx, col) in cols.into_iter().enumerate() {
         let _ = clipped_region(ui, col, |ui| {
             let hz = GRAPHIC_10_FREQS_HZ[idx];
-            let lbl = if hz >= 1000.0 {
-                format!("{:.0}k", hz / 1000.0)
-            } else {
-                format!("{hz:.0}")
-            };
-            let band = &mut st.active_bands_mut()[idx];
+            let lbl = GRAPHIC_10_LABELS[idx];
             ui.vertical_centered(|ui| {
                 ui.label(
                     egui::RichText::new(lbl)
                         .font(font_micro(font_scale * 0.9))
                         .color(StudioTheme::TEXT_MUTED),
                 );
-                let mut g = band.gain_db as f32;
-                let resp = ui.add_sized(
-                    [20.0, (col.height() - 36.0).max(48.0)],
-                    egui::Slider::new(&mut g, -12.0..=12.0)
-                        .vertical()
-                        .show_value(false),
-                );
-                if resp.changed() {
-                    band.enabled = true;
-                    band.freq_hz = hz;
-                    band.gain_db = g as f64;
-                }
+                let gain_now = {
+                    let band = &mut st.active_bands_mut()[idx];
+                    let mut g = band.gain_db as f32;
+                    let resp = ui.add_sized(
+                        [20.0, (col.height() - 36.0).max(48.0)],
+                        egui::Slider::new(&mut g, -12.0..=12.0)
+                            .vertical()
+                            .show_value(false),
+                    );
+                    if resp.changed() {
+                        band.enabled = true;
+                        band.freq_hz = hz;
+                        band.gain_db = g as f64;
+                    }
+                    band.gain_db
+                };
+                let gain_key = (gain_now * 10.0).round() as i64 as u64;
+                let gain_txt =
+                    st.text_cache.fader_gains[idx]
+                        .format_if_changed(gain_key, gain_key, || format!("{gain_now:+.1}"));
                 ui.label(
-                    egui::RichText::new(format!("{:+.1}", band.gain_db))
+                    egui::RichText::new(gain_txt)
                         .font(font_mono_metric(font_scale * 0.78))
-                        .color(if band.gain_db.abs() > 0.05 {
+                        .color(if gain_now.abs() > 0.05 {
                             accent
                         } else {
                             StudioTheme::TEXT_MUTED
@@ -1161,8 +1262,16 @@ fn paint_studio_rack_strip(
                     changed = true;
                 }
                 let (lo, hi) = st.to_host_eq_config().loudness_shelves_db();
+                let shelf_bits = ((lo * 100.0).round() as u64) << 16
+                    | ((hi * 100.0).round() as u64)
+                    | (u64::from(st.loudness_enabled) << 40);
+                let shelf_txt = st.text_cache.loudness_shelves.format_if_changed(
+                    shelf_bits,
+                    shelf_bits,
+                    || format!("+{lo:.1}/+{hi:.1}dB"),
+                );
                 ui.label(
-                    egui::RichText::new(format!("+{lo:.1}/+{hi:.1}dB"))
+                    egui::RichText::new(shelf_txt)
                         .font(font_mono_metric(spec.font_scale * 0.85))
                         .color(StudioTheme::SKY),
                 );
@@ -1305,15 +1414,29 @@ fn paint_headphone_overdrive(
             if data.overdrive.headroom_6db_unlocked {
                 meta_badge(ui, "+6 DB UNLOCKED", BadgeTone::Ack, spec.font_scale);
             }
-            let buf_lbl = data
+            let ms_bits = data
                 .overdrive
                 .usb_buffer_ms
-                .map(|m| format!("USB-C {m:.1} MS"))
-                .unwrap_or_else(|| "BT / 10 MS".to_string());
-            meta_badge(ui, &buf_lbl, BadgeTone::Instant, spec.font_scale);
+                .map(|m| u64::from(m.to_bits()))
+                .unwrap_or(u64::MAX);
+            let buf_lbl =
+                st.text_cache
+                    .usbc_od
+                    .format_if_changed(data.telemetry_rev, ms_bits, || {
+                        data.overdrive
+                            .usb_buffer_ms
+                            .map(|m| format!("USB-C {m:.1} MS"))
+                            .unwrap_or_else(|| "BT / 10 MS".to_string())
+                    });
+            meta_badge(ui, buf_lbl, BadgeTone::Instant, spec.font_scale);
+            let clip_lbl = st.text_cache.clip_badge.format_if_changed(
+                data.telemetry_rev,
+                data.overdrive.clipper_hits,
+                || format!("CLIPS: {}", data.overdrive.clipper_hits),
+            );
             meta_badge(
                 ui,
-                &format!("CLIPS: {}", data.overdrive.clipper_hits),
+                clip_lbl,
                 if data.overdrive.clipper_hits > 0 {
                     BadgeTone::Active
                 } else {
@@ -1563,10 +1686,10 @@ fn paint_headphone_overdrive(
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            for (i, hz) in ONBOARD_EQ_BANDS_HZ.iter().enumerate() {
+            for (i, _hz) in ONBOARD_EQ_BANDS_HZ.iter().enumerate() {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{hz}Hz"))
+                        egui::RichText::new(ONBOARD_BAND_LABELS[i])
                             .font(font_mono_metric(spec.font_scale * 0.82))
                             .color(StudioTheme::TEXT_MUTED),
                     );
@@ -1664,10 +1787,18 @@ fn paint_calibration_diag(
             });
         });
         ui.add_space(8.0);
-        let kpi_str = st
+        let err_bits = st
             .loopback_max_err_db
-            .map(|e| format!("{e:.4} dB max dev"))
-            .unwrap_or_else(|| "-- dB".to_string());
+            .map(|e| e.to_bits())
+            .unwrap_or(u64::MAX);
+        let kpi_str =
+            st.text_cache
+                .loopback_dev
+                .format_if_changed(data.telemetry_rev, err_bits, || {
+                    st.loopback_max_err_db
+                        .map(|e| format!("{e:.4} dB max dev"))
+                        .unwrap_or_else(|| "-- dB".to_string())
+                });
         ui.label(
             egui::RichText::new(kpi_str)
                 .font(font_hero_kpi(spec.font_scale))
@@ -1678,15 +1809,24 @@ fn paint_calibration_diag(
                 }),
         );
         ui.add_space(4.0);
+        let meta_bits = (st.loopback_nan_faults << 16)
+            | ((st.loopback_points.len() as u64) << 1)
+            | u64::from(st.loopback_limiter_pumping);
+        let meta_str =
+            st.text_cache
+                .loopback_meta
+                .format_if_changed(data.telemetry_rev, meta_bits, || {
+                    format!(
+                        "CAudioLimiter Pumping: {} | NaN Faults: {} | Measured Points: {}",
+                        st.loopback_limiter_pumping,
+                        st.loopback_nan_faults,
+                        st.loopback_points.len()
+                    )
+                });
         ui.label(
-            egui::RichText::new(format!(
-                "CAudioLimiter Pumping: {} | NaN Faults: {} | Measured Points: {}",
-                st.loopback_limiter_pumping,
-                st.loopback_nan_faults,
-                st.loopback_points.len()
-            ))
-            .font(font_mono_metric(spec.font_scale * 0.9))
-            .color(StudioTheme::TEXT_SECONDARY),
+            egui::RichText::new(meta_str)
+                .font(font_mono_metric(spec.font_scale * 0.9))
+                .color(StudioTheme::TEXT_SECONDARY),
         );
         ui.add_space(8.0);
         let _ = pill_toggle(
@@ -1796,6 +1936,7 @@ Max |err|: 0.0020 dB | Limiter Pumping: false | NaN Faults: 0 | Result: PASS
         let od = OverdriveTelemetry::default();
         let auto = AudioAutomationConfig::default();
         let data = AudioStudioContext {
+            telemetry_rev: 1,
             headphone: &hp,
             overdrive: &od,
             automation: &auto,

@@ -22,7 +22,7 @@ use diagnostics_view::{
 };
 use display_view::{DisplayAction, DisplayState, paint_display_view};
 use eframe::egui;
-use home::{HomeAction, HomeContext, paint_home_cockpit};
+use home::{HomeAction, HomeContext, HomeTextCache, paint_home_cockpit};
 use layout::ResponsiveSpec;
 use max5s_dsp::autoeq::parse_autoeq_txt;
 use max5s_ipc::profile_io::PortableProfile;
@@ -50,6 +50,8 @@ struct Max5sApp {
     verified_write_opcodes: usize,
     service_online: bool,
     apo_heartbeat: u64,
+    telemetry_rev: u64,
+    home_cache: HomeTextCache,
     overdrive: OverdriveTelemetry,
     automation: AudioAutomationConfig,
     diag_output: String,
@@ -100,6 +102,8 @@ impl Max5sApp {
             verified_write_opcodes: 0,
             service_online: false,
             apo_heartbeat: 0,
+            telemetry_rev: 1,
+            home_cache: HomeTextCache::default(),
             overdrive: OverdriveTelemetry::default(),
             automation: AudioAutomationConfig::default(),
             diag_output: String::new(),
@@ -156,6 +160,7 @@ impl Max5sApp {
                         self.overdrive = snap.overdrive;
                         self.automation = snap.automation;
                         self.verified_write_opcodes = snap.verified_write_opcodes;
+                        self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
                         if label != "State Sync" {
                             self.log.push(
                                 LogSeverity::Ack,
@@ -171,6 +176,7 @@ impl Max5sApp {
                         self.service_online = true;
                         self.audio_studio.onboard_draft_db = new_state.onboard_eq.bands_db;
                         self.state = new_state;
+                        self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
                         self.log.push(
                             LogSeverity::Ack,
                             label.clone(),
@@ -514,11 +520,20 @@ impl eframe::App for Max5sApp {
         let mut hovering_file = false;
         if !self.minimized_to_tray {
             if let Some((hb, pl, pr, clips)) = dwm_tray::read_live_apo_telemetry() {
-                self.apo_heartbeat = hb;
-                self.overdrive.peak_l_dbfs = if pl > 1e-5 { 20.0 * pl.log10() } else { -96.0 };
-                self.overdrive.peak_r_dbfs = if pr > 1e-5 { 20.0 * pr.log10() } else { -96.0 };
-                self.overdrive.clipper_hits = clips;
-                self.push_peak_sample(pl.max(pr));
+                let next_peak_l = if pl > 1e-5 { 20.0 * pl.log10() } else { -96.0 };
+                let next_peak_r = if pr > 1e-5 { 20.0 * pr.log10() } else { -96.0 };
+                if self.apo_heartbeat != hb
+                    || (self.overdrive.peak_l_dbfs - next_peak_l).abs() > 0.05
+                    || (self.overdrive.peak_r_dbfs - next_peak_r).abs() > 0.05
+                    || self.overdrive.clipper_hits != clips
+                {
+                    self.apo_heartbeat = hb;
+                    self.overdrive.peak_l_dbfs = next_peak_l;
+                    self.overdrive.peak_r_dbfs = next_peak_r;
+                    self.overdrive.clipper_hits = clips;
+                    self.push_peak_sample(pl.max(pr));
+                    self.telemetry_rev = self.telemetry_rev.wrapping_add(1);
+                }
             }
 
             hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -589,6 +604,7 @@ impl eframe::App for Max5sApp {
             self.log.warning_count(),
             self.log.len(),
             accent,
+            &mut self.settings,
         ) {
             pending_actions.push(a);
         }
@@ -610,6 +626,7 @@ impl eframe::App for Max5sApp {
             self.verified_write_opcodes,
             self.apo_heartbeat,
             self.service_online,
+            &mut self.settings,
         ) {
             pending_actions.push(a);
         }
@@ -626,6 +643,7 @@ impl eframe::App for Max5sApp {
                     let display_online = self.display_state.snapshot.any_ddc_ready();
                     let display_hdr_locked = self.display_state.snapshot.hdr_active;
                     let data = HomeContext {
+                        telemetry_rev: self.telemetry_rev,
                         headphone: &self.state,
                         overdrive: &self.overdrive,
                         hfp_locked_stereo: self.hfp_locked_stereo,
@@ -638,7 +656,9 @@ impl eframe::App for Max5sApp {
                         display_online,
                         display_hdr_locked,
                     };
-                    if let Some(home_act) = paint_home_cockpit(ui, spec, &data) {
+                    if let Some(home_act) =
+                        paint_home_cockpit(ui, spec, &data, &mut self.home_cache)
+                    {
                         match home_act {
                             HomeAction::Navigate(r) => {
                                 pending_actions.push(ShellAction::Navigate(r));
@@ -655,6 +675,7 @@ impl eframe::App for Max5sApp {
                 }
                 AppRoute::AudioStudio => {
                     let data = AudioStudioContext {
+                        telemetry_rev: self.telemetry_rev,
                         headphone: &self.state,
                         overdrive: &self.overdrive,
                         automation: &self.automation,
@@ -834,4 +855,328 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod phase_f5_audit_tests {
+    use super::*;
+    use crate::audio_studio::{AudioSubTab, EqViewMode, preset_harman_2018};
+    use crate::diagnostics_view::DiagnosticsSubTab;
+    use eframe::egui::{Pos2, Rect, Vec2, ViewportId};
+    use max5s_proto::state::{AncMode, TransportLink};
+    use std::time::Duration;
+
+    #[test]
+    fn all_routes_and_shell_render_cleanly_across_viewports_and_zoom_levels() {
+        let hp = HeadphoneState {
+            link: TransportLink::Bluetooth,
+            battery_percent: Some(92),
+            ldac_enabled: true,
+            anc_mode: AncMode::Manual(5),
+            ..Default::default()
+        };
+        let od = OverdriveTelemetry {
+            profile: OverdriveProfile::HiRes990k,
+            acoustic_drive_db: 2.0,
+            peak_l_dbfs: -8.0,
+            peak_r_dbfs: -9.5,
+            headroom_6db_unlocked: true,
+            ..Default::default()
+        };
+        let auto = AudioAutomationConfig::default();
+        let history = [0.1_f32, 0.25, 0.4, 0.55, 0.35, 0.48];
+        let mut settings = ShellSettings::default();
+        let mut log = ActivityLog::default();
+        log.push(LogSeverity::Ack, "Startup", "Snapshot synced");
+        log.push(LogSeverity::Warn, "HP208", "Write lock active");
+        let mut toasts = ToastStack::default();
+        toasts.push(LogSeverity::Ack, "Phase F5", "Audit running");
+
+        let mut home_cache = HomeTextCache::default();
+        let mut audio_state = AudioStudioState::default();
+        audio_state.apply_builtin_preset("Harman 2018", preset_harman_2018());
+        let mut disp_state = DisplayState::default();
+        let mut diag_state = DiagnosticsState::default();
+
+        for &zoom in &[0.85_f32, 1.00, 1.30] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            for (phys_w, phys_h) in [
+                (760.0_f32, 760.0),
+                (960.0, 540.0),
+                (1040.0, 680.0),
+                (1536.0, 864.0),
+                (1920.0, 1080.0),
+                (2560.0, 1440.0),
+            ] {
+                let logical = Vec2::new(phys_w / zoom, phys_h / zoom);
+                let spec = ResponsiveSpec::from_viewport(logical, None);
+                let mut frame_idx = 0usize;
+
+                for route in [
+                    AppRoute::Home,
+                    AppRoute::AudioStudio,
+                    AppRoute::Display,
+                    AppRoute::Diagnostics,
+                ] {
+                    match route {
+                        AppRoute::AudioStudio => {
+                            for (subtab, eq_mode) in [
+                                (AudioSubTab::EqStudioRack, EqViewMode::Parametric16),
+                                (AudioSubTab::EqStudioRack, EqViewMode::Graphic10),
+                                (AudioSubTab::HeadphoneOverdrive, EqViewMode::Parametric16),
+                                (AudioSubTab::CalibrationDiag, EqViewMode::Parametric16),
+                            ] {
+                                audio_state.subtab = subtab;
+                                audio_state.eq_mode = eq_mode;
+                                run_full_shell_frame(
+                                    &ctx,
+                                    logical,
+                                    spec,
+                                    route,
+                                    frame_idx as f64,
+                                    &hp,
+                                    &od,
+                                    &auto,
+                                    &history,
+                                    &mut settings,
+                                    &mut log,
+                                    &mut toasts,
+                                    &mut home_cache,
+                                    &mut audio_state,
+                                    &mut disp_state,
+                                    &mut diag_state,
+                                );
+                                frame_idx += 1;
+                            }
+                        }
+                        AppRoute::Diagnostics => {
+                            for sub in [
+                                DiagnosticsSubTab::HealthAndUpdates,
+                                DiagnosticsSubTab::VanguardSecurity,
+                                DiagnosticsSubTab::SystemHygiene,
+                            ] {
+                                diag_state.subtab = sub;
+                                run_full_shell_frame(
+                                    &ctx,
+                                    logical,
+                                    spec,
+                                    route,
+                                    frame_idx as f64,
+                                    &hp,
+                                    &od,
+                                    &auto,
+                                    &history,
+                                    &mut settings,
+                                    &mut log,
+                                    &mut toasts,
+                                    &mut home_cache,
+                                    &mut audio_state,
+                                    &mut disp_state,
+                                    &mut diag_state,
+                                );
+                                frame_idx += 1;
+                            }
+                        }
+                        _ => {
+                            run_full_shell_frame(
+                                &ctx,
+                                logical,
+                                spec,
+                                route,
+                                frame_idx as f64,
+                                &hp,
+                                &od,
+                                &auto,
+                                &history,
+                                &mut settings,
+                                &mut log,
+                                &mut toasts,
+                                &mut home_cache,
+                                &mut audio_state,
+                                &mut disp_state,
+                                &mut diag_state,
+                            );
+                            frame_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!home_cache.peak_l.as_str().is_empty());
+        assert!(!audio_state.text_cache.apo_badge.as_str().is_empty());
+        assert!(!settings.footer_hb_cache.as_str().is_empty());
+    }
+
+    #[test]
+    fn steady_state_idle_settles_to_zero_hz_without_timer_repaints() {
+        let hp = HeadphoneState::default();
+        let od = OverdriveTelemetry::default();
+        let auto = AudioAutomationConfig::default();
+        let history = [0.0_f32; 8];
+        let mut settings = ShellSettings::default();
+        let mut log = ActivityLog::default();
+        let mut toasts = ToastStack::default();
+        let mut home_cache = HomeTextCache::default();
+        let mut audio_state = AudioStudioState::default();
+        let mut disp_state = DisplayState::default();
+        let mut diag_state = DiagnosticsState::default();
+
+        let logical = Vec2::new(1040.0, 680.0);
+        let spec = ResponsiveSpec::from_viewport(logical, None);
+
+        for route in [
+            AppRoute::Home,
+            AppRoute::AudioStudio,
+            AppRoute::Display,
+            AppRoute::Diagnostics,
+        ] {
+            let ctx = egui::Context::default();
+            // Frame 0 initializes animation values; Frame 1 at +2.0s verifies settled 0 Hz idle
+            let _ = run_full_shell_frame(
+                &ctx,
+                logical,
+                spec,
+                route,
+                0.0,
+                &hp,
+                &od,
+                &auto,
+                &history,
+                &mut settings,
+                &mut log,
+                &mut toasts,
+                &mut home_cache,
+                &mut audio_state,
+                &mut disp_state,
+                &mut diag_state,
+            );
+            let out = run_full_shell_frame(
+                &ctx,
+                logical,
+                spec,
+                route,
+                2.0,
+                &hp,
+                &od,
+                &auto,
+                &history,
+                &mut settings,
+                &mut log,
+                &mut toasts,
+                &mut home_cache,
+                &mut audio_state,
+                &mut disp_state,
+                &mut diag_state,
+            );
+            let delay = out
+                .viewport_output
+                .get(&ViewportId::ROOT)
+                .map(|v| v.repaint_delay)
+                .unwrap_or(Duration::ZERO);
+            assert_eq!(
+                delay,
+                Duration::MAX,
+                "Route {route:?} requested idle repaint ({delay:?}) instead of 0 Hz"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_full_shell_frame(
+        ctx: &egui::Context,
+        logical: Vec2,
+        spec: ResponsiveSpec,
+        route: AppRoute,
+        time_sec: f64,
+        hp: &HeadphoneState,
+        od: &OverdriveTelemetry,
+        auto: &AudioAutomationConfig,
+        history: &[f32],
+        settings: &mut ShellSettings,
+        log: &mut ActivityLog,
+        toasts: &mut ToastStack,
+        home_cache: &mut HomeTextCache,
+        audio_state: &mut AudioStudioState,
+        disp_state: &mut DisplayState,
+        diag_state: &mut DiagnosticsState,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical)),
+            time: Some(time_sec),
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| {
+            let accent = StudioTheme::AMBER;
+            let _ = paint_sidebar(
+                ctx,
+                spec,
+                route,
+                log.warning_count(),
+                log.len(),
+                accent,
+                settings,
+            );
+            let _ = paint_top_bar(ctx, spec, route, hp, od.profile, 0, true, settings);
+            let _ = paint_footer(ctx, spec, 0, 120, true, settings);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(StudioTheme::BG_CANVAS))
+                .show(ctx, |ui| match route {
+                    AppRoute::Home => {
+                        let data = HomeContext {
+                            telemetry_rev: 1,
+                            headphone: hp,
+                            overdrive: od,
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            service_online: true,
+                            peak_history: history,
+                            display_summary: "DDC Offline · Click to Probe",
+                            display_online: false,
+                            display_hdr_locked: false,
+                        };
+                        let _ = paint_home_cockpit(ui, spec, &data, home_cache);
+                    }
+                    AppRoute::AudioStudio => {
+                        let data = AudioStudioContext {
+                            telemetry_rev: 1,
+                            headphone: hp,
+                            overdrive: od,
+                            automation: auto,
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            in_match_mode: false,
+                            diag_output: "Clean",
+                        };
+                        let _ = paint_audio_studio(ui, spec, audio_state, &data);
+                    }
+                    AppRoute::Display => {
+                        let _ = paint_display_view(ui, spec, disp_state);
+                    }
+                    AppRoute::Diagnostics => {
+                        let data = DiagnosticsContext {
+                            hfp_locked_stereo: true,
+                            apo_bound: true,
+                            apo_heartbeat: 120,
+                            verified_write_opcodes: 0,
+                            service_online: true,
+                            overdrive: od,
+                            diag_output: "Drift items: 0",
+                            monitor_brightness: 70,
+                            monitor_contrast: 50,
+                        };
+                        let _ = paint_diagnostics_view(ui, spec, diag_state, &data);
+                    }
+                });
+            let mut drawer = false;
+            let mut modal = false;
+            paint_activity_log_drawer(ctx, &mut drawer, log, spec.font_scale);
+            let _ = paint_rollback_modal(ctx, &mut modal, spec.font_scale);
+            let _ = paint_toast_stack(ctx, toasts, spec.font_scale);
+        })
+    }
 }

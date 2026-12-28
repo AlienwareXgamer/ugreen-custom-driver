@@ -5,8 +5,8 @@ use crate::layout::{
 };
 use crate::shell::AppRoute;
 use crate::theme::{
-    BadgeTone, ModeAccent, StudioTheme, font_body, font_card_title, font_hero_wordmark, font_micro,
-    font_mono_metric,
+    BadgeTone, MetricTextCache, ModeAccent, StudioTheme, font_body, font_card_title,
+    font_hero_wordmark, font_micro, font_mono_metric,
 };
 use crate::tuf_v6::{
     area_sparkline, meta_badge, monitor_kv_row, obsidian_panel, operating_mode_tile, option_tile,
@@ -16,12 +16,26 @@ use eframe::egui::{self, Id, Pos2, Rect, Vec2};
 use max5s_ipc::{OverdriveProfile, OverdriveTelemetry};
 use max5s_proto::state::{AncMode, HeadphoneState, TransportLink};
 
+#[derive(Debug, Clone, Default)]
+pub struct HomeTextCache {
+    pub battery: MetricTextCache,
+    pub write_opcodes: MetricTextCache,
+    pub peak_l: MetricTextCache,
+    pub peak_r: MetricTextCache,
+    pub heartbeat: MetricTextCache,
+    pub drive: MetricTextCache,
+    pub usb_ms: MetricTextCache,
+    pub clips: MetricTextCache,
+    pub max5s_sub: MetricTextCache,
+}
+
 pub enum HomeAction {
     Navigate(AppRoute),
     SelectOverdrive(OverdriveProfile),
 }
 
 pub struct HomeContext<'a> {
+    pub telemetry_rev: u64,
     pub headphone: &'a HeadphoneState,
     pub overdrive: &'a OverdriveTelemetry,
     pub hfp_locked_stereo: bool,
@@ -40,6 +54,7 @@ pub fn paint_home_cockpit(
     ui: &mut egui::Ui,
     spec: ResponsiveSpec,
     ctx_data: &HomeContext<'_>,
+    cache: &mut HomeTextCache,
 ) -> Option<HomeAction> {
     let mut action = None;
     let min_h = match spec.tier {
@@ -49,9 +64,9 @@ pub fn paint_home_cockpit(
 
     responsive_body(ui, min_h, spec, |ui, area| {
         if matches!(spec.tier, ResponsiveTier::Compact) {
-            action = paint_compact_home(ui, area, spec, ctx_data);
+            action = paint_compact_home(ui, area, spec, ctx_data, cache);
         } else {
-            action = paint_wide_home(ui, area, spec, ctx_data);
+            action = paint_wide_home(ui, area, spec, ctx_data, cache);
         }
     });
 
@@ -63,6 +78,7 @@ fn paint_wide_home(
     area: Rect,
     spec: ResponsiveSpec,
     data: &HomeContext<'_>,
+    cache: &mut HomeTextCache,
 ) -> Option<HomeAction> {
     let mut action = None;
     let left_w = (area.width() * 0.38)
@@ -87,7 +103,7 @@ fn paint_wide_home(
     );
 
     paint_hero_panel(ui, hero_rect, spec, data);
-    if let Some(a) = paint_devices_panel(ui, devices_rect, spec, data) {
+    if let Some(a) = paint_devices_panel(ui, devices_rect, spec, data, cache) {
         action = Some(a);
     }
 
@@ -120,7 +136,7 @@ fn paint_wide_home(
         });
     });
 
-    paint_monitor_grid_2x2(ui, grid_rect, spec, data);
+    paint_monitor_grid_2x2(ui, grid_rect, spec, data, cache);
     if let Some(a) = paint_operating_mode_dock(ui, modes_rect, spec, data) {
         action = Some(a);
     }
@@ -133,6 +149,7 @@ fn paint_compact_home(
     area: Rect,
     spec: ResponsiveSpec,
     data: &HomeContext<'_>,
+    cache: &mut HomeTextCache,
 ) -> Option<HomeAction> {
     let mut action = None;
     let rows = split_rows_array(area, [0.16, 0.52, 0.14, 0.18], spec.gap);
@@ -181,11 +198,11 @@ fn paint_compact_home(
         });
     });
 
-    paint_monitor_grid_2x2(ui, rows[1], spec, data);
+    paint_monitor_grid_2x2(ui, rows[1], spec, data, cache);
     if let Some(a) = paint_operating_mode_dock(ui, rows[2], spec, data) {
         action = Some(a);
     }
-    if let Some(a) = paint_devices_panel(ui, rows[3], spec, data) {
+    if let Some(a) = paint_devices_panel(ui, rows[3], spec, data, cache) {
         action = Some(a);
     }
     action
@@ -244,6 +261,7 @@ fn paint_devices_panel(
     rect: Rect,
     spec: ResponsiveSpec,
     data: &HomeContext<'_>,
+    cache: &mut HomeTextCache,
 ) -> Option<HomeAction> {
     let mut action = None;
     let _ = obsidian_panel(ui, rect, |ui| {
@@ -268,25 +286,37 @@ fn paint_devices_panel(
             split_cols_array(avail, [1.0, 1.0], 8.0)
         };
 
-        let max5s_sub = match (data.headphone.link, data.headphone.battery_percent) {
-            (TransportLink::Bluetooth, Some(b)) => {
-                if data.headphone.ldac_enabled {
-                    format!("LDAC 990k · {b}% · {:?}", data.headphone.anc_mode)
-                } else {
-                    format!("BT Connected · {b}% · {:?}", data.headphone.anc_mode)
-                }
-            }
-            (TransportLink::Bluetooth, None) => "BT Connected · SPP Ready".to_string(),
-            (TransportLink::BluetoothLeAudio, Some(b)) => format!("LE Audio LC3 · {b}%"),
-            (TransportLink::BluetoothLeAudio, None) => "LE Audio LC3".to_string(),
-            (TransportLink::UsbC, _) => "USB-C Lossless · BT Off".to_string(),
-            (TransportLink::Disconnected, _) => "Offline · Pair or Connect USB-C".to_string(),
-        };
+        let link_bits = ((data.headphone.link as u64) << 16)
+            | (u64::from(data.headphone.ldac_enabled) << 8)
+            | u64::from(data.headphone.battery_percent.unwrap_or(255));
+        let max5s_sub =
+            cache
+                .max5s_sub
+                .format_if_changed(data.telemetry_rev, link_bits, || {
+                    match (data.headphone.link, data.headphone.battery_percent) {
+                        (TransportLink::Bluetooth, Some(b)) => {
+                            if data.headphone.ldac_enabled {
+                                format!("LDAC 990k · {b}% · {:?}", data.headphone.anc_mode)
+                            } else {
+                                format!("BT Connected · {b}% · {:?}", data.headphone.anc_mode)
+                            }
+                        }
+                        (TransportLink::Bluetooth, None) => "BT Connected · SPP Ready".to_string(),
+                        (TransportLink::BluetoothLeAudio, Some(b)) => {
+                            format!("LE Audio LC3 · {b}%")
+                        }
+                        (TransportLink::BluetoothLeAudio, None) => "LE Audio LC3".to_string(),
+                        (TransportLink::UsbC, _) => "USB-C Lossless · BT Off".to_string(),
+                        (TransportLink::Disconnected, _) => {
+                            "Offline · Pair or Connect USB-C".to_string()
+                        }
+                    }
+                });
         let max5s_online = data.headphone.link != TransportLink::Disconnected;
         if option_tile(
             ui,
             "UGREEN Studio Max5s",
-            &max5s_sub,
+            max5s_sub,
             max5s_online,
             if max5s_online {
                 StudioTheme::EMERALD
@@ -327,6 +357,7 @@ fn paint_monitor_grid_2x2(
     rect: Rect,
     spec: ResponsiveSpec,
     data: &HomeContext<'_>,
+    cache: &mut HomeTextCache,
 ) {
     let cells = grid_2x2(rect, spec.gap);
 
@@ -335,16 +366,20 @@ fn paint_monitor_grid_2x2(
         section_header(ui, "Bluetooth & LDAC", spec.font_scale);
         ui.add_space(4.0);
         let bat_pct = data.headphone.battery_percent.unwrap_or(0);
-        let bat_val = data
-            .headphone
-            .battery_percent
-            .map(|b| format!("{b}%"))
-            .unwrap_or_else(|| "--".to_string());
+        let bat_bits = u64::from(data.headphone.battery_percent.unwrap_or(255));
+        let bat_val = cache
+            .battery
+            .format_if_changed(data.telemetry_rev, bat_bits, || {
+                data.headphone
+                    .battery_percent
+                    .map(|b| format!("{b}%"))
+                    .unwrap_or_else(|| "--".to_string())
+            });
         razor_metric_bar(
             ui,
             Id::new("home_bat"),
             "HP208 Battery",
-            &bat_val,
+            bat_val,
             (bat_pct as f32) / 100.0,
             Some(0.20),
             if bat_pct >= 25 {
@@ -385,10 +420,15 @@ fn paint_monitor_grid_2x2(
             },
             spec.font_scale,
         );
+        let opcodes_val = cache.write_opcodes.format_if_changed(
+            data.telemetry_rev,
+            data.verified_write_opcodes as u64,
+            || format!("{} Verified", data.verified_write_opcodes),
+        );
         monitor_kv_row(
             ui,
             "Write Opcodes",
-            &format!("{} Verified", data.verified_write_opcodes),
+            opcodes_val,
             if data.verified_write_opcodes > 0 {
                 StudioTheme::EMERALD
             } else {
@@ -412,11 +452,16 @@ fn paint_monitor_grid_2x2(
         } else {
             0.0
         };
+        let pl_str = cache.peak_l.format_if_changed(
+            data.telemetry_rev,
+            u64::from(data.overdrive.peak_l_dbfs.to_bits()),
+            || format!("{:+.1} dBFS", data.overdrive.peak_l_dbfs),
+        );
         razor_metric_bar(
             ui,
             Id::new("home_peak_l"),
             "Output Peak L",
-            &format!("{:+.1} dBFS", data.overdrive.peak_l_dbfs),
+            pl_str,
             pl_lin,
             Some(0.944),
             if pl_lin > 0.944 {
@@ -426,11 +471,16 @@ fn paint_monitor_grid_2x2(
             },
             spec.font_scale,
         );
+        let pr_str = cache.peak_r.format_if_changed(
+            data.telemetry_rev,
+            u64::from(data.overdrive.peak_r_dbfs.to_bits()),
+            || format!("{:+.1} dBFS", data.overdrive.peak_r_dbfs),
+        );
         razor_metric_bar(
             ui,
             Id::new("home_peak_r"),
             "Output Peak R",
-            &format!("{:+.1} dBFS", data.overdrive.peak_r_dbfs),
+            pr_str,
             pr_lin,
             Some(0.944),
             if pr_lin > 0.944 {
@@ -447,10 +497,16 @@ fn paint_monitor_grid_2x2(
             );
             area_sparkline(ui, spark_r, data.peak_history, 0.0, 1.0, StudioTheme::SKY);
         }
+        let hb_str =
+            cache
+                .heartbeat
+                .format_if_changed(data.telemetry_rev, data.apo_heartbeat, || {
+                    format!("{}", data.apo_heartbeat)
+                });
         monitor_kv_row(
             ui,
             "APO Heartbeat",
-            &format!("{}", data.apo_heartbeat),
+            hb_str,
             if data.apo_heartbeat > 0 {
                 StudioTheme::EMERALD
             } else {
@@ -464,11 +520,16 @@ fn paint_monitor_grid_2x2(
     let _ = obsidian_panel(ui, cells[2], |ui| {
         section_header(ui, "Audio Overdrive", spec.font_scale);
         ui.add_space(4.0);
+        let drv_str = cache.drive.format_if_changed(
+            data.telemetry_rev,
+            u64::from(data.overdrive.acoustic_drive_db.to_bits()),
+            || format!("{:+.1} dB", data.overdrive.acoustic_drive_db),
+        );
         razor_metric_bar(
             ui,
             Id::new("home_drive"),
             "Acoustic Drive",
-            &format!("{:+.1} dB", data.overdrive.acoustic_drive_db),
+            drv_str,
             (data.overdrive.acoustic_drive_db / 6.0).clamp(0.0, 1.0),
             Some(1.0),
             StudioTheme::EMBER,
@@ -490,22 +551,36 @@ fn paint_monitor_grid_2x2(
             },
             spec.font_scale,
         );
-        let usb_str = data
+        let usb_bits = data
             .overdrive
             .usb_buffer_ms
-            .map(|ms| format!("{ms:.2} ms"))
-            .unwrap_or_else(|| "BT / 10 ms".to_string());
+            .map(|m| u64::from(m.to_bits()))
+            .unwrap_or(u64::MAX);
+        let usb_str = cache
+            .usb_ms
+            .format_if_changed(data.telemetry_rev, usb_bits, || {
+                data.overdrive
+                    .usb_buffer_ms
+                    .map(|ms| format!("{ms:.2} ms"))
+                    .unwrap_or_else(|| "BT / 10 ms".to_string())
+            });
         monitor_kv_row(
             ui,
             "USB-C Pipeline",
-            &usb_str,
+            usb_str,
             StudioTheme::TEXT_PRIMARY,
             spec.font_scale,
         );
+        let clips_str =
+            cache
+                .clips
+                .format_if_changed(data.telemetry_rev, data.overdrive.clipper_hits, || {
+                    format!("{} (C=0.982)", data.overdrive.clipper_hits)
+                });
         monitor_kv_row(
             ui,
             "Soft-Clip Hits",
-            &format!("{} (C=0.982)", data.overdrive.clipper_hits),
+            clips_str,
             if data.overdrive.clipper_hits > 0 {
                 StudioTheme::AMBER
             } else {
@@ -658,6 +733,7 @@ mod tests {
         };
         let history = [0.1_f32, 0.25, 0.4, 0.35, 0.5, 0.42];
         let data = HomeContext {
+            telemetry_rev: 1,
             headphone: &hp,
             overdrive: &od,
             hfp_locked_stereo: true,
@@ -670,6 +746,7 @@ mod tests {
             display_online: true,
             display_hdr_locked: false,
         };
+        let mut cache = HomeTextCache::default();
 
         for (w, h) in [
             (760.0_f32, 760.0),
@@ -685,7 +762,7 @@ mod tests {
             let spec = ResponsiveSpec::from_viewport(Vec2::new(w, h), None);
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = paint_home_cockpit(ui, spec, &data);
+                    let _ = paint_home_cockpit(ui, spec, &data, &mut cache);
                 });
             });
         }

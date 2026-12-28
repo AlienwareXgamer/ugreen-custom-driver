@@ -141,14 +141,16 @@ pub fn paint_diagnostics_view(
                 ) {
                     state.subtab = next_tab;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    meta_badge(
-                        ui,
-                        "VANGUARD-SAFE",
-                        BadgeTone::VanguardSafe,
-                        spec.font_scale,
-                    );
-                });
+                if avail.width() >= 560.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        meta_badge(
+                            ui,
+                            "VANGUARD-SAFE",
+                            BadgeTone::VanguardSafe,
+                            spec.font_scale,
+                        );
+                    });
+                }
             });
         },
     );
