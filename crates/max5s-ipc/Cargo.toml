@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+max5s-dsp = { path = "../max5s-dsp" }
 max5s-proto = { path = "../max5s-proto" }
 serde.workspace = true
 serde_json.workspace = true

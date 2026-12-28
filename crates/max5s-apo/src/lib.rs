@@ -702,6 +702,19 @@ mod com_apo {
                     (*obj)
                         .core
                         .peq
+                        .set_bs2b(max5s_dsp::bs2b::Bs2bPreset::from_u8(snap.bs2b_preset));
+                    (*obj).core.peq.set_dynamic_loudness(
+                        snap.loudness_enabled,
+                        snap.loudness_low_db,
+                        snap.loudness_high_db,
+                    );
+                    (*obj)
+                        .core
+                        .peq
+                        .set_channel_trim_db(snap.trim_l_db, snap.trim_r_db);
+                    (*obj)
+                        .core
+                        .peq
                         .set_acoustic_drive_db(snap.acoustic_drive_db);
                     let preamp_opt = if snap.preamp_db == 0.0 {
                         None
