@@ -80,3 +80,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
 - [Track B WHCP / HLK Signing & Dev VHDX Runbook](./docs/TRACK_B_WHCP_HLK_AUDIT.md)
 - [Contributing Device Profiles & AutoEQ Presets](./docs/CONTRIBUTING_DEVICES.md)
 - [Third-Party Notices (Apache-2.0 Sony AOSP libldac)](./THIRD_PARTY_NOTICES.md)
+
+## Atomic Deployment & Studio Console (`v5.2.0`)
+
+- **Native Console (`max5s-ui.exe`):** Built with `windows_subsystem = "windows"` and `CREATE_NO_WINDOW` (zero console flashes), `glow` OpenGL iGPU rendering, `0 Hz` idle repaints, 4-tier responsive layout (`760×760` through `2560×1440` @ `85%–130%` zoom), interactive 16-band Bode EQ + BS2B + Dynamic Loudness + L/R Trim, Session-1 DDC/CI monitor control with HDR VCP guard, 3-subtab Diagnostics center, and an **Auto-Start with Windows** toggle in Settings.
+- **Deploy / Verify / Uninstall (Administrator PowerShell):**
+
+```powershell
+# Deploy release binaries, Allow-only ACLs, COM EFX sAPO, and Max5sStudioSvc
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy.ps1
+
+# Verify live deployment and security posture
+powershell -ExecutionPolicy Bypass -File .\scripts\verify-live-deploy.ps1
+
+# Zero-residue atomic uninstall and rollback
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
+```
